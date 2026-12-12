@@ -392,6 +392,14 @@ Verified end to end through both apps' proxies: reset → wizard filing (no clai
 
 Phase 5 is done: engine, endpoints, both UIs, 7/7 on the practice checker. Next per plan.md §6: Phase 6 — the README (run in ≤3 commands, architecture, full API docs) and checking the kit's other deliverables, then Render deployment only after docs. Level 3 (the agent) stays gated on the PO's go-ahead.
 
+**update 3 — Phase 6 done: README.md written (same session)**
+
+README.md written at the repo root per the kit's README-template.docx, with every section it asks for: run in 2 commands (`npm run install:all`, `npm run dev` — the backend seeds itself, no setup step); a Mermaid architecture diagram (customer 3000 + ops 3001 → Express API 8000 → pure engine → SQLite) with the part/port table; full API docs — base URL and all 12 endpoints with method, path, request body, response shape, and real verified examples (the PC-1 filing that fast-tracks at ₹6,750, the run-sla output on fresh seed, the NCB continue flow); Level 3 option declared as 3B (reviewer copilot) — explicitly marked not-built and gated on the PO's go-ahead; and the what's-done checklist with the actual `check_practice.py` output pasted (7/7, plus the 3 run-sla actions). Also a repo tour so a judge landing cold knows where everything lives.
+
+Decision #49 logged (3B declared as the chosen L3 option since the engine it showcases is done — still gated). PRODUCT_NOTE.md was already committed at the start of the session with its lateness logged. Committed and pushed.
+
+**Session state after this point:** Phase 5 (engine, 93 tests, 7/7) and Phase 6 (README, product note, decision log at 49 entries) are complete and pushed. Remaining, all needing the human: (1) email the PO for the Level 3 go-ahead — if it arrives before ~14:30, build 3B per plan.md §7 (tool-loop agent, every call visible, human approves everything); (2) optional Render deployment per plan.md §8 (needs their account login); (3) click through both apps and report bugs — take the reports seriously and root-cause. Code freeze 16:00.
+
 
 8. now i would like to transfer the building process to a more capable model so i would like to you make a plan.md for all the future plans and changes that u aregoing to think and also refer the newer model to refer to what all prereqs before going on all out and all then things that he needs to take in consideration while building and all the context
 
