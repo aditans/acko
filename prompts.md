@@ -332,3 +332,40 @@ Backend: 24/24 tests green. Both apps build clean.
 Still next: Phase 5 — the Level 2 engine (payout calculator, flags, R1–R8 triage, outbox, SLA job, NCB Continue/Decline, engine-reasoning cards), gated on check_practice.py printing 7/7. Ready when you are.
 
 8. now i would like to transfer the building process to a more capable model so i would like to you make a plan.md for all the future plans and changes that u aregoing to think and also refer the newer model to refer to what all prereqs before going on all out and all then things that he needs to take in consideration while building and all the context
+
+**reply**
+mart move — a proper handoff doc. Writing plan.md as the complete transfer package: everything the next model needs to read, the exact state we're in, the full Phase 5–7 specs with the engine math already derived, the traps I hit, and how you want to work.
+
+plan.md is written and pushed (32d301a..c29afb7). It's a complete handoff package — here's what the next model gets:
+
+What's inside plan.md
+§1–2 — Orientation: what ClaimDesk is (ports, paths, stack table), and the exact read-first order: RULES_NOTES.md → DECISION_LOG.md (all 38 decisions) → the source PDFs (with the pypdf extraction trick, since not every model reads PDFs) → the chatgpt/ audits → all backend/frontend code → the untouched kit.
+
+§3 — Hard constraints: the API contract fields that can never be renamed, IST-no-suffix timestamps, the engine must be LLM-free, the LLM gateway details + model names (Level 3 only), never force-push, the public-repo rule, and Windows/PowerShell traps.
+
+§4 — Verified current state: everything Phases 0–4 shipped, 24/24 tests, and honest gaps — including that POST /api/claims is still a placeholder and PRODUCT_NOTE.md is past its 11:30 deadline (flagged so the next model handles it honestly, not conveniently).
+
+§5 — Phase 5 spec, fully derived: file layout for the engine, every formula (car-age months, metal buckets, zero-dep counting, payout clamp, theft/total-loss = IDV − 1000), the R1–R8 table with your PO amendments, the notification matrix, SLA rules — plus the hand-traced vectors for all 7 practice claims and the predicted run-sla output as built-in self-tests. Gate: check_practice.py → 7/7.
+
+§6–8 — Phases 6–7 + deploy: README/product-note requirements, the Level 3 go-ahead gate (with my 3B recommendation and the must-haves), and the Render plan.
+
+§9 — How you work (so the next model doesn't learn this the hard way): one phase at a time with your go-ahead, commit+push every prompt, timed decision-log entries, take your bug reports seriously, never silently invent policy.
+
+§10 — Cheat sheet: run commands, detached server starts, test conventions, and every trap I already survived (shadcn CLI versions, TS6, Vite 8, better-sqlite3 in Docker).
+
+The next model can start cold, read plan.md, and be fully operational in minutes. When you're ready to switch, just open the new session in this folder and point it at plan.md.
+
+
+
+switched models 
+9. i would like you to go thro the entire workspace and read plan.md
+
+**reply**
+
+Full workspace read in the plan.md order: RULES_NOTES, DECISION_LOG (38 entries), both PDFs (extracted via pypdf and re-verified against RULES_NOTES — faithful), the chatgpt ambiguity audits, every backend file, both frontends, the seed data, and check_practice.py (it lives in 2-student-kit/, not the repo root). Environment re-verified live: 24/24 backend tests green, API healthy on 8000, both frontends up on 3000/3001, reset works, summary matches seed, run-sla correctly 404 until Phase 5.
+
+Asked for the go on two things: begin Phase 5 (yes) and PRODUCT_NOTE.md timing — written first, before the engine, because it was already ~1h10m past its 11:30 deadline and mandatory for scoring (decision-log #39 records the lateness honestly).
+
+PRODUCT_NOTE.md written per the kit template: who it's for (customer on their worst day, ops on claim #200), the bet (claims that explain themselves — every status says what happens next, the engine shows its work in one line), ASCII sketches of both screens, three assumptions from the decision log (total-loss pays IDV − deductible per M-2, strict exclusive boundaries, flags computed on every claim but NCB_ADVISORY only when R6 fires) plus the two PO-confirmed resolutions, and the plan + deliberate cuts. Committed and pushed.
+
+Next: Phase 5 — the Level 2 engine. Pure TypeScript modules in backend/src/engine/ (documents, depreciation, payout, flags, triage, notifications, sla, index) with unit tests using the hand-traced practice vectors, wired into POST /api/claims, then POST /api/admin/run-sla with the seed-data self-test (CL-0111 REMINDER_SENT, CL-0113 AUTO_CLOSED, CL-0115 SLA_BREACH, nothing else), then check_practice.py → 7/7, then R6 Continue/Decline endpoints + customer buttons, engine-decision card in ops, estimate display for customers, and the Run-SLA button. Gate before anything else: 7/7.
