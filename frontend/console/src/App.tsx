@@ -15,6 +15,7 @@ const TEMPLATE_META: Record<string, { label: string; tone: string }> = {
   REMINDER: { label: 'Document reminder', tone: 'bg-amber-100 text-amber-800' },
   AUTO_CLOSED: { label: 'Auto-closed', tone: 'bg-rose-100 text-rose-800' },
   SLA_BREACH: { label: 'Review breach', tone: 'bg-rose-100 text-rose-800' },
+  DUPLICATE_RESOLUTION: { label: 'Duplicate resolution', tone: 'bg-amber-100 text-amber-800' },
 }
 
 function parsePayload(row: NotificationRow): Record<string, unknown> {
@@ -38,13 +39,17 @@ function sentence(row: NotificationRow): string {
     case 'NCB_ADVISORY':
       return `Advisory sent — this claim would pay ${formatINR(Number(p.payout_inr))}, but the No-Claim Bonus is worth ${formatINR(Number(p.ncb_at_stake_inr))}.`
     case 'REJECTED':
-      return 'Rejection confirmed by a human — customer informed.'
+      return typeof p.duplicate_of === 'string'
+        ? `Rejection confirmed by a human — customer told it duplicates approved claim ${p.duplicate_of}.`
+        : 'Rejection confirmed by a human — customer informed.'
     case 'REMINDER':
       return `Reminder ${Number(p.reminders_sent)} of 3 sent — documents still missing.`
     case 'AUTO_CLOSED':
       return 'Claim closed automatically — required documents not received in time.'
     case 'SLA_BREACH':
       return `Review overdue — this claim has sat in ${String(p.status).replaceAll('_', ' ').toLowerCase()} for more than 48 hours.`
+    case 'DUPLICATE_RESOLUTION':
+      return `Duplicate of approved claim ${String(p.duplicate_of)} — rejection prepared, waiting on a human's confirmation.`
     default:
       return row.payload
   }

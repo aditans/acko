@@ -76,9 +76,9 @@ export interface FlagContext {
 }
 
 /** Claims that no longer count as live for DUPLICATE_SUSPECTED. WITHDRAWN joins the PDF's two because it is our terminal status (decision #7). */
-const DEAD_STATUSES = new Set(['REJECTED', 'AUTO_CLOSED', 'WITHDRAWN'])
+export const DEAD_STATUSES = new Set(['REJECTED', 'AUTO_CLOSED', 'WITHDRAWN'])
 /** Statuses that count as "approved" for M-5's 2-claim zero-dep limit. */
-const APPROVED_STATUSES = new Set(['FAST_TRACK_APPROVED', 'APPROVED', 'SETTLED'])
+export const APPROVED_STATUSES = new Set(['FAST_TRACK_APPROVED', 'APPROVED', 'SETTLED'])
 
 export function isPolicyActive(incidentDate: string, startDate: string, endDate: string): boolean {
   // ISO dates compare correctly as strings; both ends inclusive (M-7).
@@ -126,10 +126,17 @@ export function computeFlags(ctx: FlagContext): string[] {
   return flags.sort()
 }
 
-/** Another live claim on the same policy with an incident date within 3 days, either side, day 3 inclusive. */
+/** Live claims on the same policy with an incident date within 3 days of this one, either side (day 3 inclusive).
+ *  These are the claims DUPLICATE_SUSPECTED points at — the desk's duplicate-resolution
+ *  flow reuses this exact predicate (decision #55). */
+export function liveDuplicates(
+  priorClaims: FlagContext['priorClaimsOnPolicy'],
+  incidentDate: string,
+): { claim_id: string; incident_date: string; status: string }[] {
+  return priorClaims.filter((c) => !DEAD_STATUSES.has(c.status) && Math.abs(daysBetween(c.incident_date, incidentDate)) <= 3)
+}
+
+/** True when any such claim exists — the B2 flag. */
 function hasLiveDuplicate(priorClaims: FlagContext['priorClaimsOnPolicy'], incidentDate: string): boolean {
-  return priorClaims.some((c) => {
-    if (DEAD_STATUSES.has(c.status)) return false
-    return Math.abs(daysBetween(c.incident_date, incidentDate)) <= 3
-  })
+  return liveDuplicates(priorClaims, incidentDate).length > 0
 }

@@ -1,6 +1,7 @@
 import { db } from './db.js'
 import type { NewClaim } from './types.js'
 import { evaluateNewClaim, type EngineDecision, type EnginePolicy } from './engine/index.js'
+import { APPROVED_STATUSES, daysBetween, liveDuplicates } from './engine/flags.js'
 import { evaluateSla } from './engine/sla.js'
 import { filingNotifications } from './engine/notifications.js'
 
@@ -337,9 +338,20 @@ export function changeStatus(claimId: string, newStatus: string, note: string | 
     const detail = note ? `${current.status} -> ${newStatus} — ${note}` : `${current.status} -> ${newStatus}`
     addEvent(claimId, at, 'ops', 'STATUS_CHANGED', detail)
     // A rejection told to the customer only ever happens here: a human confirmed it.
-    if (newStatus === 'REJECTED' && current.status !== 'REJECTED') {
-      addNotification(claimId, 'customer', 'REJECTED', { claim_id: claimId }, at)
+    // When this claim duplicates an approved sibling, the message carries the why (decision #55).
+    if (newStatus === 'REJECTED') {
+      const duplicateOf = approvedDuplicateOf(claimId)
+      addNotification(
+        claimId,
+        'customer',
+        'REJECTED',
+        duplicateOf ? { claim_id: claimId, duplicate_of: duplicateOf } : { claim_id: claimId },
+        at,
+      )
     }
+    // Duplicate resolution (decision #55): a human approving one claim prepares the
+    // rejection of its live siblings — the customer is told only after a human confirms.
+    if (APPROVED_STATUSES.has(newStatus)) prepareDuplicateRejections(claimId, at)
   } else if (note) {
     addEvent(claimId, at, 'ops', 'NOTE_ADDED', note)
   }
@@ -352,6 +364,68 @@ export function addNote(claimId: string, note: string, at: string): unknown | nu
   if (!claim) return null
   addEvent(claimId, at, 'ops', 'NOTE_ADDED', note)
   return getClaimDetail(claimId)
+}
+
+// ---------------------------------------------------------------------------
+// Duplicate resolution (decision #55): approve one claim, and its live siblings
+// on the same policy with an incident within 3 days get their rejection
+// *prepared* — REJECT_RECOMMENDED with a D1 engine line, the DUPLICATE_SUSPECTED
+// flag and an ops-lead notification. The rejection itself still takes a human:
+// two incidents can genuinely be 3 days apart, photos here are document types
+// rather than comparable images, and B4's rule is that no customer is told
+// about a rejection until a human confirms it. Engine invariants make
+// changeStatus the only path to an approval with a live sibling: R5 parks
+// every claim the flag points at, so neither filing nor re-triage can ever
+// get there first.
+// ---------------------------------------------------------------------------
+
+/** Siblings whose rejection a human approval can prepare automatically. */
+const DUPLICATE_RESOLUTION_STATUSES = new Set(['DOCS_PENDING', 'MANUAL_REVIEW', 'SENIOR_REVIEW', 'CUSTOMER_CONFIRMATION_PENDING'])
+
+/** Called when a claim moves to APPROVED / FAST_TRACK_APPROVED / SETTLED: every live
+ *  sibling within 3 days (the exact DUPLICATE_SUSPECTED predicate) moves to
+ *  REJECT_RECOMMENDED with the approved claim named in the D1 engine line, and the
+ *  ops lead is notified. Returns the prepared claim ids. */
+export function prepareDuplicateRejections(approvedClaimId: string, at: string): string[] {
+  const approved = db.prepare('SELECT policy_no, incident_date FROM claims WHERE claim_id = ?').get(approvedClaimId) as
+    | { policy_no: string; incident_date: string }
+    | undefined
+  if (!approved) return []
+
+  const siblings = liveDuplicates(getPriorClaimsOnPolicy(approved.policy_no, approvedClaimId), approved.incident_date).filter(
+    (s) => DUPLICATE_RESOLUTION_STATUSES.has(s.status),
+  )
+  if (siblings.length === 0) return []
+
+  const apply = db.transaction(() => {
+    for (const s of siblings) {
+      db.prepare('UPDATE claims SET status = ?, status_updated_at = ? WHERE claim_id = ?').run('REJECT_RECOMMENDED', at, s.claim_id)
+      db.prepare('INSERT OR IGNORE INTO claim_flags (claim_id, flag) VALUES (?, ?)').run(s.claim_id, 'DUPLICATE_SUSPECTED')
+      addEvent(
+        s.claim_id,
+        at,
+        'system',
+        'TRIAGED',
+        `D1: duplicate of approved claim ${approvedClaimId} (same policy, incident within 3 days) → rejection recommended — human confirms`,
+      )
+      addNotification(s.claim_id, 'ops_lead', 'DUPLICATE_RESOLUTION', { claim_id: s.claim_id, duplicate_of: approvedClaimId }, at)
+    }
+  })
+  apply()
+  return siblings.map((s) => s.claim_id)
+}
+
+/** The approved sibling this claim duplicates, if any — gives the customer's
+ *  rejection-confirmed message its "why" (decision #55). */
+function approvedDuplicateOf(claimId: string): string | null {
+  const claim = db.prepare('SELECT policy_no, incident_date FROM claims WHERE claim_id = ?').get(claimId) as
+    | { policy_no: string; incident_date: string }
+    | undefined
+  if (!claim) return null
+  const sibling = getPriorClaimsOnPolicy(claim.policy_no, claimId).find(
+    (c) => APPROVED_STATUSES.has(c.status) && Math.abs(daysBetween(c.incident_date, claim.incident_date)) <= 3,
+  )
+  return sibling?.claim_id ?? null
 }
 
 // ---------------------------------------------------------------------------

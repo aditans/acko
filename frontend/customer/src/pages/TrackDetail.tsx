@@ -250,12 +250,30 @@ export function TrackDetail() {
           <ul className="mt-3 space-y-2 text-sm">
             {claim.notifications
               .filter((n) => n.to_role === 'customer') // SLA_BREACH rows are addressed to the ops lead, not the customer (decision #50)
-              .map((n) => (
-                <li key={n.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-2.5">
-                  <span className="font-medium text-slate-700">{templateCopy(n.template)}</span>
-                  <span className="text-xs text-slate-400">{formatDateTime(n.created_at)}</span>
-                </li>
-              ))}
+              .map((n) => {
+                // The rejection-confirmed message can carry its why: the approved claim this one duplicates (decision #55).
+                let duplicateOf: string | undefined
+                if (n.template === 'REJECTED') {
+                  try {
+                    duplicateOf = (JSON.parse(n.payload) as { duplicate_of?: string }).duplicate_of
+                  } catch {
+                    duplicateOf = undefined
+                  }
+                }
+                return (
+                  <li key={n.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-2.5">
+                    <span className="font-medium text-slate-700">
+                      {templateCopy(n.template)}
+                      {duplicateOf && (
+                        <span className="block text-xs font-normal text-slate-500">
+                          Same incident as your approved claim {duplicateOf} — that claim covers it.
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-xs text-slate-400">{formatDateTime(n.created_at)}</span>
+                  </li>
+                )
+              })}
           </ul>
         </Card>
       )}

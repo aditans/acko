@@ -13,7 +13,7 @@ npm run dev           # api on :8000, customer app on :3000, ops desk on :3001
 
 Then open **http://localhost:3000** (customer), **http://localhost:3001** (ops) and **http://localhost:3002** (automation console).
 
-Useful extras: `npm test` (101 backend tests), `python 2-student-kit/check_practice.py http://localhost:8000` (the kit's practice scorer).
+Useful extras: `npm test` (105 backend tests), `python 2-student-kit/check_practice.py http://localhost:8000` (the kit's practice scorer).
 
 ## Architecture diagram
 
@@ -126,7 +126,7 @@ Response:
   ]
 }
 ```
-Payloads by template: `DOCS_MISSING {missing_documents}` · `APPROVED {amount_inr}` · `NCB_ADVISORY {payout_inr, ncb_at_stake_inr}` · `REMINDER {reminders_sent}` · `SLA_BREACH {status}`. REJECT_RECOMMENDED writes nothing — B4 requires a human to confirm a rejection before the customer is told, which is exactly what this feed makes auditable.
+Payloads by template: `DOCS_MISSING {missing_documents}` · `APPROVED {amount_inr}` · `NCB_ADVISORY {payout_inr, ncb_at_stake_inr}` · `REMINDER {reminders_sent}` · `SLA_BREACH {status}` · `REJECTED {claim_id, duplicate_of?}` · `DUPLICATE_RESOLUTION {claim_id, duplicate_of}` (to the ops lead). REJECT_RECOMMENDED writes nothing — B4 requires a human to confirm a rejection before the customer is told, which is exactly what this feed makes auditable.
 
 ### GET /api/claims — ops queue
 What it does: lists claims for the ops desk; filtering and sorting happen in SQL.
@@ -142,7 +142,7 @@ What it does: everything both apps render about one claim.
 Response: the queue fields plus `policy` (with IDV, zero-dep, NCB %, base OD premium), `garage`, `documents`, `estimate` lines, `flags`, `events` (audit trail: `{at, actor: customer|ops|system, type, detail}`), `notifications` (the outbox), and `engine_decision` — the engine's latest one-line reason, e.g. `{"reason": "R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track", "at": "2026-12-12T12:56:19"}` (null on seed claims, which predate the engine).
 
 ### PATCH /api/claims/:claimId/status — audited status change
-What it does: ops changes a status. Writes a `STATUS_CHANGED` event with actor/note; confirming a `REJECTED` status is the step that unlocks the customer notification (the engine only ever *recommends* rejection).
+What it does: ops changes a status. Writes a `STATUS_CHANGED` event with actor/note; confirming a `REJECTED` status is the step that unlocks the customer notification (the engine only ever *recommends* rejection). When the claim duplicates an approved claim (same policy, incident within 3 days), that message tells the customer which claim covers the incident. Approving a claim also prepares the rejection of its live duplicate siblings: each moves to `REJECT_RECOMMENDED` with a `D1` engine line naming the approved claim plus an ops-lead `DUPLICATE_RESOLUTION` notification — the customer still hears nothing until a human confirms.
 Request body: `{"status": "APPROVED", "note": "Verified garage estimate"}` — `note` optional (a note with no status change goes through the notes endpoint instead).
 Response: the refreshed claim detail.
 
@@ -177,7 +177,7 @@ The competition gates Level 3 on the product owner's go-ahead after Levels 1–2
 
 ## What's done, what isn't
 
-- [x] **Level 1** — customer app (wizard, tracker, timeline, document resend buttons, NCB decision, payout estimates) and ops desk (filterable queue, claim detail with declarations checklist and engine-decision card, audited status changes, Run-SLA button, reset), plus the automation console (desk-wide B4 outbox feed, Run-SLA trigger, the human-confirm-before-rejecting strip). 101 backend tests green.
+- [x] **Level 1** — customer app (wizard, tracker, timeline, document resend buttons, NCB decision, payout estimates) and ops desk (filterable queue, claim detail with declarations checklist and engine-decision card, audited status changes, Run-SLA button, reset), plus the automation console (desk-wide B4 outbox feed, Run-SLA trigger, the human-confirm-before-rejecting strip). 105 backend tests green.
 - [x] **Level 2** — the full rules engine: payout math (depreciation buckets, zero-dep 2-claim limit, deductible, IDV clamp, theft/total-loss = IDV − ₹1,000), B1 documents, B2 flags, R1–R8 triage, B4 outbox, B5 SLA job, R6 customer follow-through. `python3 check_practice.py http://localhost:8000` → **7/7**:
 
 ```
