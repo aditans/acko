@@ -53,6 +53,19 @@ export interface FileClaimResponse {
   notifications: string[]
 }
 
+export interface AgentChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export type AgentEvent =
+  | { type: 'tool_call'; name: string; args: Record<string, unknown> }
+  | { type: 'tool_result'; name: string; result: unknown }
+  | { type: 'text'; text: string }
+  | { type: 'filed'; claim_id: string }
+  | { type: 'error'; message: string }
+  | { type: 'done' }
+
 export interface ClaimQueueItem {
   claim_id: string
   policy_no: string
@@ -108,6 +121,45 @@ export class ApiError extends Error {
     super(message)
     this.status = status
     this.code = code
+  }
+}
+
+export async function* streamAgentChat(messages: AgentChatMessage[], confirm = false): AsyncGenerator<AgentEvent> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}/api/agent/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages, confirm }),
+    })
+  } catch {
+    throw new ApiError(0, 'NETWORK', 'Cannot reach the assistant right now. Check your connection and try again.')
+  }
+
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string } }
+    throw new ApiError(response.status, body.error?.code ?? 'UNKNOWN', body.error?.message ?? 'The assistant could not respond.')
+  }
+  if (!response.body) throw new ApiError(response.status, 'EMPTY_STREAM', 'The assistant returned no response.')
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        if (line.trim()) yield JSON.parse(line) as AgentEvent
+      }
+      if (done) break
+    }
+    if (buffer.trim()) yield JSON.parse(buffer) as AgentEvent
+  } finally {
+    reader.releaseLock()
   }
 }
 
