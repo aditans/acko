@@ -597,7 +597,7 @@ function FileThumb({ file, claimId }: { file: ClaimFile; claimId: string }) {
         <FileStatusChip status={file.status} />
       </div>
       <p className="mt-0.5 w-28 truncate text-[11px] text-slate-400" title={file.file_name}>
-        {file.file_name}
+        {file.uploaded_by === 'garage' ? 'By your garage · ' : ''}{file.file_name}
       </p>
     </li>
   )

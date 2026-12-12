@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, ApiError, fileUrl, type EstimateLine, type Garage, type ReviewItem } from './lib/api'
 
 type EstimateDraft = { item: string; part_type: string; amount: string }
@@ -20,6 +20,8 @@ export default function App() {
   const [photoAssessment, setPhotoAssessment] = useState<PhotoAssessment>('MATCHES_DAMAGE')
   const [note, setNote] = useState('')
   const [lines, setLines] = useState<EstimateDraft[]>([])
+  const [uploading, setUploading] = useState(false)
+  const photoInput = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     api.garages()
@@ -80,6 +82,28 @@ export default function App() {
 
   function updateLine(index: number, field: keyof EstimateDraft, value: string) {
     setLines((current) => current.map((line, i) => i === index ? { ...line, [field]: value } : line))
+  }
+
+  /** The vehicle is at the workshop, so the garage photographs it itself. The
+   *  photos go to ops for confirmation like any upload. */
+  async function addPhotos(chosen: FileList | null) {
+    if (!selected || !garageId || !chosen?.length) return
+    // Copy now: the caller clears the input right after this call.
+    const files = Array.from(chosen).slice(0, 4)
+    setUploading(true)
+    setError('')
+    setNotice('')
+    try {
+      const updated = await api.uploadPhotos(selected.review.id, garageId, files)
+      setSelected(updated)
+      setReviews((current) => current.map((item) => item.review.id === updated.review.id ? updated : item))
+      setPhotoAssessment((current) => current === 'NO_PHOTOS' ? 'MATCHES_DAMAGE' : current)
+      setNotice(`${files.length} photo(s) added — the claims team confirms them.`)
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setUploading(false)
+    }
   }
 
   async function submitAssessment(event: FormEvent<HTMLFormElement>) {
@@ -223,12 +247,40 @@ export default function App() {
                     <div className="flex flex-wrap items-end justify-between gap-2">
                       <div>
                         <p className="text-xs font-bold tracking-wide text-[#718078] uppercase">Evidence</p>
-                        <h3 className="mt-1 text-lg font-bold">Customer uploads</h3>
+                        <h3 className="mt-1 text-lg font-bold">Damage photos</h3>
                       </div>
-                      <span className="text-xs text-[#718078]">{photos.length} photo file(s)</span>
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs text-[#718078]">{photos.length} photo file(s)</span>
+                        {assessmentOpen && (
+                          <>
+                            <input
+                              ref={photoInput}
+                              type="file"
+                              multiple
+                              accept="image/*"
+                              capture="environment"
+                              className="hidden"
+                              onChange={(event) => {
+                                void addPhotos(event.target.files)
+                                event.target.value = ''
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => photoInput.current?.click()}
+                              disabled={uploading}
+                              className="rounded-lg border border-[#80943d] bg-[#f0f5dd] px-3 py-1.5 text-xs font-semibold text-[#43551d] transition hover:bg-[#e6eec8] disabled:opacity-50"
+                            >
+                              {uploading ? 'Uploading…' : '📷 Add photos'}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                     {photos.length === 0 ? (
-                      <p className="mt-4 rounded-lg bg-[#f5f7f3] px-3 py-3 text-sm text-[#64716a]">No damage photos were uploaded with this claim.</p>
+                      <p className="mt-4 rounded-lg bg-[#f5f7f3] px-3 py-3 text-sm text-[#64716a]">
+                        No damage photos yet. If the vehicle is at your workshop, photograph it with “Add photos” — up to 4 images at a time.
+                      </p>
                     ) : (
                       <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
                         {photos.map((file) => (
@@ -238,7 +290,9 @@ export default function App() {
                             ) : (
                               <div className="flex aspect-[4/3] items-center justify-center text-sm font-semibold text-[#46534b]">Open PDF</div>
                             )}
-                            <span className="block truncate px-2 py-1.5 text-xs text-[#526057]">{file.file_name}</span>
+                            <span className="block truncate px-2 py-1.5 text-xs text-[#526057]">
+                              {file.uploaded_by === 'garage' ? 'Workshop · ' : 'Customer · '}{file.file_name}
+                            </span>
                           </a>
                         ))}
                       </div>

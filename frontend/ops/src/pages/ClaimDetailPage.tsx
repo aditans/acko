@@ -156,7 +156,7 @@ export function ClaimDetailPage() {
   const tone = ageTone(hours, claim.status)
   const rejectionPending = newStatus === 'REJECTED' && claim.status !== 'REJECTED'
   const pendingFileCount = claim.files.filter((f) => f.status === 'PENDING').length
-  /** The garage inspects the damage photos, so dispatch needs at least one. */
+  /** Customer photos help the garage but are optional — the workshop can photograph the vehicle itself. */
   const hasDamagePhotos = claim.files.some((f) => f.doc_type === 'PHOTOS' && f.status !== 'REJECTED')
   /** Files grouped by the document they belong to, doc order matching the playbook. */
   const fileGroups = Object.entries(
@@ -362,20 +362,25 @@ export function ClaimDetailPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {!claim.garage_review ? (
+              {claim.claim_type === 'theft' && !claim.garage_review ? (
+                <p className="text-sm text-muted-foreground">
+                  Theft claim — there is no vehicle to repair, so no garage assessment. The payout is the IDV minus the deductible; verify
+                  the FIR and both keys under Uploaded files instead.
+                </p>
+              ) : !claim.garage_review ? (
                 <>
                   <p className="text-sm text-muted-foreground">
-                    Send the customer&apos;s report, uploaded photos, and estimate to {claim.garage.name} for an independent repair assessment.
+                    Send the customer&apos;s report, any uploaded photos, and estimate to {claim.garage.name} for an independent repair assessment.
                     The garage cannot change coverage or the insurer&apos;s payout decision.
                   </p>
                   {!hasDamagePhotos && (
-                    <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-                      At least one photo of the damage must be uploaded (by the customer, or verified by you) before the claim can go
-                      to the garage — the workshop quotes from what it can see.
+                    <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-muted-foreground">
+                      No customer photos yet — that&apos;s fine. If the vehicle is at the workshop, the garage photographs it from its own
+                      dashboard, and those photos come back here for you to confirm.
                     </p>
                   )}
                   <div className="flex items-center gap-3">
-                    <Button disabled={dispatchingGarage || !hasDamagePhotos} onClick={dispatchToGarage}>
+                    <Button disabled={dispatchingGarage} onClick={dispatchToGarage}>
                       {dispatchingGarage ? 'Sending…' : `Send to ${claim.garage.name}`}
                     </Button>
                     <a href="http://localhost:3003" target="_blank" rel="noreferrer" className="text-sm font-medium text-sky-700 hover:underline">
@@ -671,6 +676,7 @@ function FileVerificationCard({
         <p className="truncate text-xs font-medium text-slate-800" title={file.file_name}>{file.file_name}</p>
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant={badge.variant} className="rounded-md">{badge.label}</Badge>
+          {file.uploaded_by === 'garage' && <Badge variant="info" className="rounded-md">from garage</Badge>}
           <span className="text-[11px] text-muted-foreground">{(file.size_bytes / 1024).toFixed(0)} KB</span>
           <span className="text-[11px] text-muted-foreground">· {formatDateTime(file.uploaded_at)}</span>
         </div>

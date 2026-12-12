@@ -177,7 +177,7 @@ What it does: the garage directory with network flags (cashless vs reimbursement
 Response: `{"garages": [{"garage_id": "G-01", "name": "…", "city": "…", "network": true}]}`
 
 ### POST /api/claims/:claimId/garage-review
-What it does: ops sends the claim, customer-uploaded files, and customer estimate to the garage assigned during filing. This creates a separate garage-review record; it does not change insurer claim status or payout. Repeating while pending is idempotent; ops can resend after the garage requests more information.
+What it does: ops sends the claim, any customer-uploaded files, and customer estimate to the garage assigned during filing (no photo is required — the garage can photograph the vehicle itself). This creates a separate garage-review record; it does not change insurer claim status or payout. Repeating while pending is idempotent; ops can resend after the garage requests more information.
 Request body: `{}`.
 Response (201): `{"review": {"id": 1, "claim_id": "CL-0117", "garage_id": "G-01", "status": "PENDING"}}`.
 Errors: 404 unknown claim; 409 an assessment has already been submitted.
@@ -191,6 +191,11 @@ Errors: 400 missing `garage_id`; 404 unknown garage.
 What it does: returns one garage assignment and claim detail only when the garage ID matches the assignment.
 Response: `{"review": {"id": 1, "assessments": []}, "claim": {"claim_id": "CL-0117"}}`.
 Errors: 400 invalid review request; 403 assignment belongs to another garage; 404 unknown review.
+
+### POST /api/garage/reviews/:reviewId/photos
+What it does: the assigned garage photographs the vehicle itself (it is at the workshop), so customer photos are optional for dispatch. Multipart form: `garage_id` + `files` (images only, up to 4 × 5 MB). Photos join the claim as `PHOTOS` files with `uploaded_by: "garage"` and start `PENDING` — ops confirms them like any upload.
+Response (201): `{"review": {...}, "claim": {"files": [{"doc_type": "PHOTOS", "status": "PENDING", "uploaded_by": "garage"}]}}`.
+Errors: 400 missing garage_id, no files, or a non-image; 403 assignment belongs to another garage; 404 unknown review; 409 assessment already submitted.
 
 ### POST /api/garage/reviews/:reviewId/assessments
 What it does: appends a garage assessment version for ops to review. `ESTIMATE_PROVIDED` requires one or more estimate lines; `NEEDS_MORE_INFO` can be used when photos or claim details are insufficient. This never updates the customer estimate, insurer payout, or claim status.

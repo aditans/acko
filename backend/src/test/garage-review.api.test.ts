@@ -25,7 +25,7 @@ async function request(pathname: string, method = 'GET', body?: unknown): Promis
   return { status: response.status, json: await response.json() }
 }
 
-/** A 1x1 red PNG, so dispatch tests satisfy the damage-photo requirement. */
+/** A 1x1 red PNG — a stand-in damage photo. */
 const RED_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64',
@@ -39,17 +39,51 @@ async function uploadPhoto(claimId: string, name = 'damage.png'): Promise<{ stat
   return { status: response.status, json: await response.json() }
 }
 
-describe('garage review workflow', () => {
-  it('refuses to dispatch a claim that has no damage photos yet', async () => {
-    seedDatabase()
-    const blocked = await request('/api/claims/CL-0101/garage-review', 'POST', {})
-    expect(blocked.status).toBe(409)
-    expect(blocked.json.error.code).toBe('PHOTOS_REQUIRED')
+async function uploadGaragePhoto(reviewId: number, garageId: string, type = 'image/png'): Promise<{ status: number; json: any }> {
+  const form = new FormData()
+  form.set('garage_id', garageId)
+  form.append('files', new Blob([RED_PNG], { type }), 'workshop.png')
+  const response = await fetch(`${base}/api/garage/reviews/${reviewId}/photos`, { method: 'POST', body: form })
+  return { status: response.status, json: await response.json() }
+}
 
-    const uploaded = await uploadPhoto('CL-0101')
-    expect(uploaded.status).toBe(201)
+describe('garage review workflow', () => {
+  it('dispatches without customer photos — the vehicle is at the workshop', async () => {
+    seedDatabase()
     const sent = await request('/api/claims/CL-0101/garage-review', 'POST', {})
     expect(sent.status).toBe(201)
+    const detail = (await request('/api/claims/CL-0101')).json
+    expect(detail.events[0].detail).toContain('the garage photographs the vehicle')
+  })
+
+  it('lets only the assigned garage photograph the vehicle; photos land PENDING for ops', async () => {
+    seedDatabase()
+    const claim = (await request('/api/claims/CL-0101')).json
+    const sent = await request('/api/claims/CL-0101/garage-review', 'POST', {})
+    const reviewId = sent.json.review.id
+
+    const added = await uploadGaragePhoto(reviewId, claim.garage.garage_id)
+    expect(added.status).toBe(201)
+    expect(added.json.claim.files).toEqual([
+      expect.objectContaining({ doc_type: 'PHOTOS', status: 'PENDING', uploaded_by: 'garage' }),
+    ])
+    expect(added.json.claim.events[0].type).toBe('GARAGE_PHOTOS_UPLOADED')
+
+    const otherGarage = claim.garage.garage_id === 'G-01' ? 'G-02' : 'G-01'
+    expect((await uploadGaragePhoto(reviewId, otherGarage)).status).toBe(403)
+    expect((await uploadGaragePhoto(reviewId, claim.garage.garage_id, 'application/pdf')).status).toBe(400)
+
+    // Once the assessment is in, the evidence is closed.
+    await request(`/api/garage/reviews/${reviewId}/assessments`, 'POST', {
+      garage_id: claim.garage.garage_id,
+      outcome: 'ESTIMATE_PROVIDED',
+      photo_assessment: 'MATCHES_DAMAGE',
+      note: 'Photographed at the workshop.',
+      estimate: [{ item: 'Bumper', part_type: 'plastic', amount_inr: 5000 }],
+    })
+    const late = await uploadGaragePhoto(reviewId, claim.garage.garage_id)
+    expect(late.status).toBe(409)
+    expect(late.json.error.code).toBe('REVIEW_NOT_PENDING')
   })
 
   it('dispatches the claim, exposes its photos to the assigned garage, and stores an independent assessment', async () => {

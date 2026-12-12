@@ -68,6 +68,7 @@ export interface ClaimFile {
   uploaded_at: string
   verified_at: string | null
   verified_by: string | null
+  uploaded_by: 'customer' | 'garage'
   url: string
 }
 

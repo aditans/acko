@@ -86,7 +86,8 @@ db.exec(`
     status      TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','CONFIRMED','REJECTED')),
     uploaded_at TEXT NOT NULL,
     verified_at TEXT,
-    verified_by TEXT
+    verified_by TEXT,
+    uploaded_by TEXT NOT NULL DEFAULT 'customer' CHECK (uploaded_by IN ('customer','garage'))
   );
 
   CREATE TABLE IF NOT EXISTS garage_reviews (
@@ -179,6 +180,13 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_garage_reviews_garage ON garage_reviews(garage_id, status);
   CREATE INDEX IF NOT EXISTS idx_garage_assessments_review ON garage_assessments(review_id, id);
 `)
+
+// Databases created before garage photo uploads lack uploaded_by; CREATE TABLE IF NOT
+// EXISTS never alters an existing table, so add the column once, in place.
+const fileColumns = db.prepare('PRAGMA table_info(claim_document_files)').all() as { name: string }[]
+if (!fileColumns.some((column) => column.name === 'uploaded_by')) {
+  db.exec("ALTER TABLE claim_document_files ADD COLUMN uploaded_by TEXT NOT NULL DEFAULT 'customer'")
+}
 
 export function getMeta(key: string): string | null {
   const row = db.prepare<[string], { value: string }>('SELECT value FROM meta WHERE key = ?').get(key)

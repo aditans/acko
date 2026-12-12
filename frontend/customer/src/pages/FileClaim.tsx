@@ -7,6 +7,8 @@ import { Banner, Card, Field, inputClasses } from '../components/ui'
 import { PickedFilePreview } from '../components/PickedFilePreview'
 
 const STEPS = ['Policy', 'Incident', 'Garage', 'Documents & estimate', 'Review']
+/** A stolen car isn't going to a garage — step 3 asks for the police report instead. */
+const THEFT_STEPS = ['Policy', 'Incident', 'Police report (FIR)', 'Documents', 'Review']
 
 export function FileClaim() {
   const navigate = useNavigate()
@@ -56,6 +58,14 @@ export function FileClaim() {
   )
   const estimateTotal = lines.reduce((sum, l) => sum + (Number(l.amount_inr) || 0), 0)
   const isTheft = claimType === 'theft'
+  /** The filing contract needs a garage_id even for theft, where it changes nothing
+   *  (theft always goes to senior review on IDV). Use a network garage in the
+   *  policy's city so the customer is never asked where a stolen car is repaired. */
+  const theftGarageId = useMemo(() => {
+    const local = garages.filter((g) => g.city === policy?.city)
+    return (local.find((g) => g.network) ?? local[0] ?? garages.find((g) => g.network) ?? garages[0])?.garage_id ?? ''
+  }, [garages, policy])
+  const firFiles = docFiles.FIR ?? []
 
   async function verifyPolicy() {
     setError(null)
@@ -93,6 +103,13 @@ export function FileClaim() {
     setDocFiles((prev) => ({ ...prev, [doc]: [...(prev[doc] ?? []), ...incoming].slice(0, 4) }))
   }
 
+  /** Attaching the FIR picture also ticks the FIR document; ops verifies the file. */
+  function attachFir(chosen: FileList | null) {
+    if (!chosen?.length) return
+    addDocFiles('FIR', chosen)
+    setDocs((prev) => new Set(prev).add('FIR'))
+  }
+
   function removeDocFile(doc: string, index: number) {
     setDocFiles((prev) => ({ ...prev, [doc]: (prev[doc] ?? []).filter((_, i) => i !== index) }))
   }
@@ -105,7 +122,7 @@ export function FileClaim() {
         policy_no: policy!.policy_no,
         claim_type: claimType,
         incident_date: incidentDate,
-        garage_id: garageId,
+        garage_id: isTheft ? theftGarageId : garageId,
         description: description.trim(),
         declarations: {
           driver_had_valid_licence: true,
@@ -147,7 +164,7 @@ export function FileClaim() {
 
   return (
     <div className="mx-auto max-w-xl">
-      <StepIndicator step={step} />
+      <StepIndicator step={step} steps={isTheft ? THEFT_STEPS : STEPS} />
 
       {error && (
         <div className="mb-4">
@@ -221,22 +238,66 @@ export function FileClaim() {
         </div>
       )}
 
-      {step === 2 && (
+      {step === 2 && isTheft && (
+        <Card>
+          <h2 className="text-lg font-bold text-slate-900">Police report (FIR)</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            For a stolen car we need the FIR you filed with the police. Take a clear photo of it (or attach the PDF) — our claims team
+            checks it against your claim before anything moves forward.
+          </p>
+          <input
+            ref={(el) => {
+              fileInputs.current.FIR_STEP = el
+            }}
+            type="file"
+            multiple
+            accept="image/*,application/pdf"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              attachFir(e.target.files)
+              e.target.value = ''
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputs.current.FIR_STEP?.click()}
+            className="mt-4 w-full rounded-xl border-2 border-dashed border-slate-300 px-4 py-6 text-sm font-medium text-slate-600 transition hover:border-sky-400 hover:text-sky-700"
+          >
+            📷 {firFiles.length > 0 ? 'Add another page' : 'Photograph or attach your FIR'}
+          </button>
+          <p className="mt-2 text-[11px] text-slate-400">Images or PDF, up to 5 MB each · up to 4 files.</p>
+          {firFiles.length > 0 && (
+            <ul className="mt-3 flex flex-wrap gap-2">
+              {firFiles.map((file, index) => (
+                <PickedFilePreview key={`${file.name}-${index}`} file={file} onRemove={() => removeDocFile('FIR', index)} />
+              ))}
+            </ul>
+          )}
+          {firFiles.length === 0 && (
+            <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              No FIR yet? You can still file now — the claim waits for it, and you can send it from the tracking page.
+            </p>
+          )}
+          <div className="mt-4">
+            <WizardButtons onBack={() => setStep(1)} onNext={() => setStep(3)} nextDisabled={false} nextLabel={firFiles.length > 0 ? 'Continue' : 'Skip for now'} />
+          </div>
+        </Card>
+      )}
+
+      {step === 2 && !isTheft && (
         <Card>
           <h2 className="text-lg font-bold text-slate-900">Where will the car be repaired?</h2>
           <p className="mt-1 text-sm text-slate-500">Network garages are cashless — you pay nothing upfront beyond your deductible.</p>
-          {!isTheft && (
-            <label className="mt-3 flex items-center gap-2 text-sm text-slate-600">
-              <input type="checkbox" className="h-4 w-4 rounded border-slate-300" checked={allCities} onChange={(e) => setAllCities(e.target.checked)} />
-              Show garages in all cities
-            </label>
-          )}
+          <label className="mt-3 flex items-center gap-2 text-sm text-slate-600">
+            <input type="checkbox" className="h-4 w-4 rounded border-slate-300" checked={allCities} onChange={(e) => setAllCities(e.target.checked)} />
+            Show garages in all cities
+          </label>
           <div className="mt-4 space-y-2">
             {garagesToShow.map((g) => (
               <button
                 key={g.garage_id}
                 onClick={() => setGarageId(g.garage_id)}
-                disabled={isTheft}
                 className={`flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left transition disabled:opacity-60 ${
                   garageId === g.garage_id ? 'border-sky-600 bg-sky-50 ring-1 ring-sky-600' : 'border-slate-200 bg-white hover:border-slate-400'
                 }`}
@@ -403,7 +464,11 @@ export function FileClaim() {
               <Row label="Policy" value={`${policy.policy_no} · ${policy.vehicle.make_model} (${policy.vehicle.reg_no})`} />
               <Row label="Claim type" value={CLAIM_TYPE_META[claimType]?.label ?? claimType} />
               <Row label="Incident date" value={incidentDate} />
-              <Row label="Garage" value={garages.find((g) => g.garage_id === garageId)?.name ?? garageId} />
+              {isTheft ? (
+                <Row label="Police report (FIR)" value={firFiles.length > 0 ? `${firFiles.length} file(s) — our team verifies it` : 'Not attached — send it later'} />
+              ) : (
+                <Row label="Garage" value={garages.find((g) => g.garage_id === garageId)?.name ?? garageId} />
+              )}
               <Row label="Documents you have" value={docs.size > 0 ? [...docs].map((d) => DOC_LABELS[d] ?? d).join(', ') : 'None yet'} />
               <Row
                 label="Files attached"
@@ -513,10 +578,10 @@ function PolicyCard({ policy, onWrong }: { policy: Policy; onWrong: () => void }
   )
 }
 
-function StepIndicator({ step }: { step: number }) {
+function StepIndicator({ step, steps }: { step: number; steps: string[] }) {
   return (
     <ol className="mb-6 flex flex-wrap items-center gap-1.5 text-xs">
-      {STEPS.map((name, index) => (
+      {steps.map((name, index) => (
         <li key={name} className="flex items-center gap-1.5">
           <span
             className={`flex h-6 w-6 items-center justify-center rounded-full font-semibold ${
@@ -526,14 +591,24 @@ function StepIndicator({ step }: { step: number }) {
             {index < step ? '✓' : index + 1}
           </span>
           <span className={index === step ? 'font-semibold text-slate-800' : 'text-slate-400'}>{name}</span>
-          {index < STEPS.length - 1 && <span className="mx-1 text-slate-300">·</span>}
+          {index < steps.length - 1 && <span className="mx-1 text-slate-300">·</span>}
         </li>
       ))}
     </ol>
   )
 }
 
-function WizardButtons({ onBack, onNext, nextDisabled }: { onBack: () => void; onNext: () => void; nextDisabled: boolean }) {
+function WizardButtons({
+  onBack,
+  onNext,
+  nextDisabled,
+  nextLabel = 'Continue',
+}: {
+  onBack: () => void
+  onNext: () => void
+  nextDisabled: boolean
+  nextLabel?: string
+}) {
   return (
     <div className="grid grid-cols-2 gap-2">
       <button className="rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50" onClick={onBack}>
@@ -544,7 +619,7 @@ function WizardButtons({ onBack, onNext, nextDisabled }: { onBack: () => void; o
         onClick={onNext}
         disabled={nextDisabled}
       >
-        Continue
+        {nextLabel}
       </button>
     </div>
   )

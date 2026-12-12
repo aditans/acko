@@ -1,7 +1,9 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { garageAssessmentSchema } from '../schemas.js'
+import { uploadFilesMiddleware } from './claims.js'
 import {
+  addGaragePhotos,
   dispatchGarageReview,
   garageExists,
   getGarageReviewForGarage,
@@ -56,6 +58,30 @@ garageRouter.get('/garage/reviews/:reviewId', (request, response) => {
     return
   }
   response.json(result)
+})
+
+/** The workshop photographs the vehicle itself. Multipart: `garage_id` + `files`
+ *  (images only). Photos land PENDING for ops to confirm, like any upload. */
+garageRouter.post('/garage/reviews/:reviewId/photos', uploadFilesMiddleware, (request, response) => {
+  const reviewId = Number(request.params.reviewId)
+  const parsedGarage = garageIdSchema.safeParse((request.body as { garage_id?: unknown }).garage_id)
+  if (!Number.isInteger(reviewId) || reviewId <= 0 || !parsedGarage.success) {
+    response.status(400).json({ error: { code: 'INVALID_REVIEW_REQUEST', message: 'Provide a positive review ID and garage_id.' } })
+    return
+  }
+  const multerFiles = Array.isArray(request.files) ? request.files : []
+  if (multerFiles.some((f) => !f.mimetype.startsWith('image/'))) {
+    response.status(400).json({ error: { code: 'UNSUPPORTED_FILE_TYPE', message: 'Vehicle photos must be images (JPG, PNG, WebP, GIF, HEIC).' } })
+    return
+  }
+  const files = multerFiles.map((f) => ({ file_name: f.originalname, mime_type: f.mimetype, data: f.buffer }))
+  const result = addGaragePhotos(reviewId, parsedGarage.data, files, nowIst())
+  if (!result.ok) {
+    const status = result.code === 'REVIEW_NOT_FOUND' ? 404 : result.code === 'GARAGE_MISMATCH' ? 403 : result.code === 'NO_FILES' ? 400 : 409
+    response.status(status).json({ error: { code: result.code, message: result.message } })
+    return
+  }
+  response.status(201).json({ review: result.review, claim: result.claim })
 })
 
 garageRouter.post('/garage/reviews/:reviewId/assessments', (request, response) => {

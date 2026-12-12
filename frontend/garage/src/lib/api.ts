@@ -22,6 +22,7 @@ export interface ClaimFile {
   size_bytes: number
   status: 'PENDING' | 'CONFIRMED' | 'REJECTED'
   uploaded_at: string
+  uploaded_by: 'customer' | 'garage'
   url: string
 }
 
@@ -108,6 +109,25 @@ export const api = {
   inbox: (garageId: string) => request<{ reviews: ReviewItem[] }>(`/garage/reviews?garage_id=${encodeURIComponent(garageId)}`),
   review: (reviewId: number, garageId: string) =>
     request<ReviewItem>(`/garage/reviews/${reviewId}?garage_id=${encodeURIComponent(garageId)}`),
+  /** The workshop's own photos of the vehicle. Multipart, so the browser sets the
+   *  Content-Type (with its boundary) — no JSON header here. */
+  uploadPhotos: async (reviewId: number, garageId: string, files: File[]) => {
+    const form = new FormData()
+    form.set('garage_id', garageId)
+    for (const file of files) form.append('files', file)
+    let response: Response
+    try {
+      response = await fetch(`${API_BASE}/api/garage/reviews/${reviewId}/photos`, { method: 'POST', body: form })
+    } catch {
+      throw new ApiError(0, 'NETWORK', 'Cannot reach the ClaimDesk API.')
+    }
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      const error = (body as { error?: { code?: string; message?: string } }).error
+      throw new ApiError(response.status, error?.code ?? 'UNKNOWN', error?.message ?? 'Upload failed.')
+    }
+    return body as ReviewItem
+  },
   submitAssessment: (reviewId: number, assessment: GarageAssessmentInput) =>
     request<{ review: GarageReview; claim: ReviewClaim }>(`/garage/reviews/${reviewId}/assessments`, {
       method: 'POST',

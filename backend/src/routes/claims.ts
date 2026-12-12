@@ -52,7 +52,7 @@ const fileUpload = multer({
 
 /** Runs multer and turns its errors into the API's {"error":{code,message}} shape
  *  instead of the generic 500 handler. */
-function uploadFilesMiddleware(request: Request, response: Response, next: NextFunction): void {
+export function uploadFilesMiddleware(request: Request, response: Response, next: NextFunction): void {
   fileUpload.array('files', MAX_FILES_PER_UPLOAD)(request, response, (error) => {
     if (error instanceof multer.MulterError) {
       if (error.code === 'LIMIT_FILE_SIZE') {

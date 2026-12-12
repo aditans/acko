@@ -415,12 +415,12 @@ export function getGarageReviewForClaim(claimId: string): unknown | null {
 }
 
 export type DispatchGarageReviewResult =
-  | { ok: false; code: 'CLAIM_NOT_FOUND' | 'REVIEW_ALREADY_SUBMITTED' | 'PHOTOS_REQUIRED'; message: string }
+  | { ok: false; code: 'CLAIM_NOT_FOUND' | 'REVIEW_ALREADY_SUBMITTED'; message: string }
   | { ok: true; review: unknown }
 
 /** Ops sends a claim to the garage already selected on the customer filing.
- *  The garage inspects the damage photos, so a claim without at least one
- *  uploaded (not-rejected) photo cannot be dispatched. */
+ *  Customer photos are optional: when the vehicle is at the workshop, the
+ *  garage photographs it itself (addGaragePhotos). */
 export function dispatchGarageReview(claimId: string, at: string): DispatchGarageReviewResult {
   const claim = db.prepare('SELECT claim_id, garage_id FROM claims WHERE claim_id = ?').get(claimId) as
     | { claim_id: string; garage_id: string }
@@ -430,9 +430,6 @@ export function dispatchGarageReview(claimId: string, at: string): DispatchGarag
   const photoCount = db
     .prepare("SELECT COUNT(*) AS n FROM claim_document_files WHERE claim_id = ? AND doc_type = 'PHOTOS' AND status IN ('PENDING','CONFIRMED')")
     .get(claimId) as { n: number }
-  if (photoCount.n === 0) {
-    return { ok: false, code: 'PHOTOS_REQUIRED', message: 'Upload at least one photo of the damage before sending the claim to the garage.' }
-  }
 
   const existing = db.prepare('SELECT id, status FROM garage_reviews WHERE claim_id = ?').get(claimId) as
     | { id: number; status: string }
@@ -453,7 +450,15 @@ export function dispatchGarageReview(claimId: string, at: string): DispatchGarag
     `).run(claimId, claim.garage_id, at, at)
     reviewId = Number(result.lastInsertRowid)
   }
-  addEvent(claimId, at, 'ops', 'GARAGE_REVIEW_REQUESTED', `Sent to the garage for an independent repair assessment (photos included)`)
+  addEvent(
+    claimId,
+    at,
+    'ops',
+    'GARAGE_REVIEW_REQUESTED',
+    photoCount.n > 0
+      ? 'Sent to the garage for an independent repair assessment (customer photos included)'
+      : 'Sent to the garage for an independent repair assessment (no customer photos — the garage photographs the vehicle)',
+  )
   return { ok: true, review: getGarageReviewById(reviewId) }
 }
 
@@ -479,6 +484,41 @@ export function getGarageReviewForGarage(reviewId: number, garageId: string): Ga
   if (!review) return { ok: false, code: 'REVIEW_NOT_FOUND', message: `No garage review ${reviewId}` }
   if (review.garage_id !== garageId) return { ok: false, code: 'GARAGE_MISMATCH', message: 'This review is assigned to another garage.' }
   return { ok: true, review, claim: getClaimDetail(review.claim_id) }
+}
+
+export type AddGaragePhotosResult =
+  | { ok: false; code: 'REVIEW_NOT_FOUND' | 'GARAGE_MISMATCH' | 'REVIEW_NOT_PENDING' | 'NO_FILES'; message: string }
+  | { ok: true; review: unknown; claim: unknown }
+
+/** The workshop photographs the vehicle itself (it is physically at the garage).
+ *  The photos join the claim as PHOTOS files marked uploaded_by 'garage' and start
+ *  PENDING like any upload — ops still confirms them before they count. */
+export function addGaragePhotos(reviewId: number, garageId: string, files: UploadedFileInput[], at: string): AddGaragePhotosResult {
+  const review = db.prepare('SELECT id, claim_id, garage_id, status FROM garage_reviews WHERE id = ?').get(reviewId) as
+    | { id: number; claim_id: string; garage_id: string; status: string }
+    | undefined
+  if (!review) return { ok: false, code: 'REVIEW_NOT_FOUND', message: `No garage review ${reviewId}` }
+  if (review.garage_id !== garageId) return { ok: false, code: 'GARAGE_MISMATCH', message: 'This review is assigned to another garage.' }
+  if (review.status === 'ESTIMATE_SUBMITTED') {
+    return { ok: false, code: 'REVIEW_NOT_PENDING', message: 'The assessment is already submitted — photos can no longer be added.' }
+  }
+  if (!files.length) return { ok: false, code: 'NO_FILES', message: 'Attach at least one photo' }
+
+  const insert = db.transaction(() => {
+    const stmt = db.prepare(`INSERT INTO claim_document_files (claim_id, doc_type, file_name, mime_type, size_bytes, data, uploaded_at, uploaded_by)
+                             VALUES (?, 'PHOTOS', ?, ?, ?, ?, ?, 'garage')`)
+    for (const f of files) stmt.run(review.claim_id, f.file_name, f.mime_type, f.data.length, f.data, at)
+    const garage = db.prepare('SELECT name FROM garages WHERE garage_id = ?').get(garageId) as { name: string } | undefined
+    addEvent(
+      review.claim_id,
+      at,
+      'system',
+      'GARAGE_PHOTOS_UPLOADED',
+      `${garage?.name ?? garageId} photographed the vehicle: ${files.map((f) => f.file_name).join(', ')}`,
+    )
+  })
+  insert()
+  return { ok: true, review: getGarageReviewById(reviewId), claim: getClaimDetail(review.claim_id) }
 }
 
 export type SubmitGarageAssessmentResult =
@@ -1101,11 +1141,13 @@ export interface ClaimFileMeta {
   uploaded_at: string
   verified_at: string | null
   verified_by: string | null
+  /** Who sent the file: the customer, or the workshop photographing the vehicle. */
+  uploaded_by: 'customer' | 'garage'
   /** Where the bytes can be fetched (works directly as an <img src>). */
   url: string
 }
 
-const FILE_COLUMNS = 'id, claim_id, doc_type, file_name, mime_type, size_bytes, status, uploaded_at, verified_at, verified_by'
+const FILE_COLUMNS = 'id, claim_id, doc_type, file_name, mime_type, size_bytes, status, uploaded_at, verified_at, verified_by, uploaded_by'
 
 function serializeFileRow(row: any): ClaimFileMeta {
   return {
@@ -1119,6 +1161,7 @@ function serializeFileRow(row: any): ClaimFileMeta {
     uploaded_at: row.uploaded_at,
     verified_at: row.verified_at,
     verified_by: row.verified_by,
+    uploaded_by: row.uploaded_by,
     url: `/api/claims/${row.claim_id}/documents/files/${row.id}`,
   }
 }
@@ -1209,8 +1252,14 @@ export function verifyClaimFile(claimId: string, fileId: number, decision: 'CONF
   apply()
 
   if (decision === 'CONFIRMED') {
-    const claim = db.prepare('SELECT status FROM claims WHERE claim_id = ?').get(claimId) as { status: string } | undefined
-    if (claim?.status === 'DOCS_PENDING') addCustomerDocuments(claimId, [file.doc_type], at)
+    const claim = db.prepare('SELECT status, claim_type FROM claims WHERE claim_id = ?').get(claimId) as
+      | { status: string; claim_type: string }
+      | undefined
+    // Only a document the claim type requires can move it forward — garage photos
+    // on a theft claim are evidence, not a B1 document.
+    if (claim?.status === 'DOCS_PENDING' && (REQUIRED_DOCS[claim.claim_type] ?? []).includes(file.doc_type)) {
+      addCustomerDocuments(claimId, [file.doc_type], at)
+    }
   }
   return { ok: true, detail: getClaimDetail(claimId) }
 }
