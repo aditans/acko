@@ -143,6 +143,40 @@ export function ClaimDetailPage() {
         </Card>
       )}
 
+      {claim.engine_decision && (
+        <Card className="border-sky-200 bg-sky-50/40">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-xs font-bold tracking-wide text-sky-700 uppercase">Engine decision</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="font-mono text-sm text-slate-800">{claim.engine_decision.reason}</p>
+            <p className="text-xs text-muted-foreground">Decided {formatDateTime(claim.engine_decision.at)}</p>
+            <Separator />
+            <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
+              <div>
+                <span className="block text-xs font-medium text-muted-foreground uppercase">Estimated payable</span>
+                <span className="font-bold text-slate-900">{formatINR(claim.estimated_payable_inr)}</span>
+              </div>
+              {claim.status === 'CUSTOMER_CONFIRMATION_PENDING' && claim.policy && (
+                <div>
+                  <span className="block text-xs font-medium text-muted-foreground uppercase">NCB at stake</span>
+                  <span className="font-bold text-slate-900">
+                    {formatINR(Math.round((claim.policy.ncb_percent / 100) * claim.policy.base_od_premium_inr))}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">the customer decides between these two</span>
+                </div>
+              )}
+              {claim.ncb_decision && (
+                <div>
+                  <span className="block text-xs font-medium text-muted-foreground uppercase">NCB decision</span>
+                  <span className="font-bold text-slate-900">{claim.ncb_decision === 'CONTINUE' ? 'Customer chose to continue' : 'Customer withdrew the claim'}</span>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           <Card>

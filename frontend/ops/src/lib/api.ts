@@ -66,6 +66,8 @@ export interface ClaimDetail extends ClaimQueueItem {
   estimate: { id: number; item: string; part_type: string; amount_inr: number }[]
   events: ClaimEvent[]
   notifications: ClaimNotification[]
+  /** The Level 2 engine's latest word on this claim (its TRIAGED line), or null on seed claims. */
+  engine_decision: { reason: string; at: string } | null
 }
 
 export class ApiError extends Error {
@@ -117,4 +119,7 @@ export const api = {
   addNote: (id: string, note: string) =>
     request<ClaimDetail>(`/claims/${encodeURIComponent(id)}/notes`, { method: 'POST', body: JSON.stringify({ note }) }),
   resetDemoData: () => request<{ ok: boolean }>('/admin/reset', { method: 'POST' }),
+  /** Runs the B5 SLA job (S1 reminders, S2 auto-close, S3 breach alerts) as of right now. */
+  runSla: () =>
+    request<{ actions: { claim_id: string; action: string }[] }>('/admin/run-sla', { method: 'POST', body: JSON.stringify({}) }),
 }

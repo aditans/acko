@@ -10,12 +10,15 @@ const ACTOR_LABELS: Record<string, string> = {
 
 /**
  * The customer timeline: the claim's own facts first (reported_at), then the audited
- * events. Same data the ops desk audits — filtered to what a customer may see.
+ * events. Same data the ops desk audits — filtered to what a customer may see
+ * (SLA_BREACH is an internal alert to the ops lead, not customer messaging).
  */
 export function Timeline({ claim }: { claim: ClaimDetail }) {
   const items: { at: string; actor: string; title: string; detail: string }[] = [
     { at: claim.reported_at, actor: 'customer', title: 'Claim filed', detail: `Reported on ${formatDateTime(claim.reported_at)}` },
-    ...claim.events.map((e) => ({ at: e.at, actor: e.actor, title: titleForEvent(e.type, e.detail), detail: e.detail })),
+    ...claim.events
+      .filter((e) => e.type !== 'SLA_BREACH')
+      .map((e) => ({ at: e.at, actor: e.actor, title: titleForEvent(e.type, e.detail), detail: e.detail })),
   ]
 
   return (
@@ -48,6 +51,14 @@ function titleForEvent(type: string, detail: string): string {
   switch (type) {
     case 'FILED':
       return 'Claim filed'
+    case 'TRIAGED':
+      return 'Automatic assessment'
+    case 'NCB_DECISION':
+      return 'Your No-Claim Bonus decision'
+    case 'REMINDER_SENT':
+      return 'Document reminder sent'
+    case 'AUTO_CLOSED':
+      return 'Claim closed automatically'
     case 'STATUS_CHANGED': {
       const arrow = detail.indexOf('->')
       if (arrow > 0) {

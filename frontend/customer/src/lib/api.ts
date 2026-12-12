@@ -136,6 +136,9 @@ export const api = {
   fileClaim: (payload: FileClaimPayload) =>
     request<FileClaimResponse>('/claims', { method: 'POST', body: JSON.stringify(payload) }),
   getClaim: (claimId: string) => request<ClaimDetail>(`/claims/${encodeURIComponent(claimId)}`),
+  /** R6 follow-through: the customer's answer to a No-Claim Bonus advisory. */
+  ncbDecision: (claimId: string, decision: 'CONTINUE' | 'DECLINED') =>
+    request<ClaimDetail>(`/claims/${encodeURIComponent(claimId)}/ncb-decision`, { method: 'POST', body: JSON.stringify({ decision }) }),
 }
 
 /** Claims this customer filed on this device, newest first (no login in this build). */

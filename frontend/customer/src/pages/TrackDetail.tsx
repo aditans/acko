@@ -11,6 +11,8 @@ export function TrackDetail() {
   const [claim, setClaim] = useState<ClaimDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [deciding, setDeciding] = useState(false)
+  const [decisionError, setDecisionError] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -25,6 +27,22 @@ export function TrackDetail() {
       alive = false
     }
   }, [claimId])
+
+  /** R6 follow-through: the customer's own call on a No-Claim Bonus advisory.
+   *  The response is the refreshed claim, so the whole page re-renders. */
+  async function decideNcb(decision: 'CONTINUE' | 'DECLINED') {
+    if (!claim) return
+    setDeciding(true)
+    setDecisionError(null)
+    try {
+      const updated = await api.ncbDecision(claim.claim_id, decision)
+      setClaim(updated)
+    } catch (e) {
+      setDecisionError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.')
+    } finally {
+      setDeciding(false)
+    }
+  }
 
   if (loading) return <Spinner label="Fetching your claim…" />
   if (error)
@@ -63,6 +81,61 @@ export function TrackDetail() {
         <p className="mt-1 text-sm text-slate-600">{info.body}</p>
         {info.next && <p className="mt-3 rounded-xl bg-slate-50 px-4 py-2.5 text-sm text-slate-600">What happens next: {info.next}</p>}
       </Card>
+
+      {claim.status === 'CUSTOMER_CONFIRMATION_PENDING' && !claim.ncb_decision && claim.policy && (
+        <Card className="border-amber-200 bg-amber-50/50">
+          <h3 className="font-semibold text-slate-900">Your choice</h3>
+          <div className="mt-3 grid grid-cols-2 gap-3 text-center">
+            <div className="rounded-xl bg-white px-4 py-3 ring-1 ring-slate-100">
+              <p className="text-xs text-slate-500">This claim would pay</p>
+              <p className="text-xl font-bold text-slate-900">{formatINR(claim.estimated_payable_inr)}</p>
+            </div>
+            <div className="rounded-xl bg-white px-4 py-3 ring-1 ring-slate-100">
+              <p className="text-xs text-slate-500">Your No-Claim Bonus is worth</p>
+              <p className="text-xl font-bold text-emerald-700">
+                {formatINR(Math.round((claim.policy.ncb_percent / 100) * claim.policy.base_od_premium_inr))}
+              </p>
+            </div>
+          </div>
+          <p className="mt-3 text-sm text-slate-600">
+            If this claim is paid, the No-Claim Bonus resets at renewal — and here it is worth more than the claim. Withdrawing
+            keeps the bonus; continuing moves the claim forward as usual. Either way, nothing else changes today.
+          </p>
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+            <button
+              onClick={() => decideNcb('CONTINUE')}
+              disabled={deciding}
+              className="flex-1 rounded-xl bg-sky-700 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-sky-800 disabled:opacity-50"
+            >
+              {deciding ? 'Recording…' : 'Continue with the claim'}
+            </button>
+            <button
+              onClick={() => decideNcb('DECLINED')}
+              disabled={deciding}
+              className="flex-1 rounded-xl border border-emerald-600 bg-white px-5 py-3 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-50"
+            >
+              Withdraw and keep my NCB
+            </button>
+          </div>
+          {decisionError && (
+            <div className="mt-3">
+              <Banner tone="error">{decisionError}</Banner>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {['MANUAL_REVIEW', 'SENIOR_REVIEW', 'DOCS_PENDING', 'CUSTOMER_CONFIRMATION_PENDING'].includes(claim.status) &&
+        (claim.estimated_payable_inr ?? 0) > 0 && (
+          <Card>
+            <p className="text-sm text-slate-500">Estimated payout</p>
+            <p className="text-3xl font-bold text-slate-900">{formatINR(claim.estimated_payable_inr)}</p>
+            <p className="mt-1 text-xs text-slate-400">
+              After depreciation and your ₹1,000 deductible{claim.status === 'DOCS_PENDING' ? ', based on the estimate you filed' : ''}.
+              The claims officer confirms the final amount before payment.
+            </p>
+          </Card>
+        )}
 
       {stillNeeded.length > 0 && (
         <Card className="border-amber-200 bg-amber-50/50">

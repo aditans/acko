@@ -382,6 +382,16 @@ Decisions #41–45 logged (fast-track amount is the amount of record; unknown ca
 
 Still to do for Phase 5: surface the engine in both UIs — customer NCB Continue/Decline buttons + payout estimate on the track page, engine-decision card in the ops claim detail, Run-SLA button in the ops header — then the end-to-end check (reset → file through the customer app → fast-track appears in the ops queue).
 
+**update 2 — engine surfaced in both UIs; Phase 5 complete (same session)**
+
+Both apps now show the engine's work. Customer track page: an "Your choice" card when an NCB advisory is pending — both numbers side by side ("this claim would pay ₹3,300" vs "your No-Claim Bonus is worth ₹3,825"), one-tap Continue / Withdraw buttons (decision #47: the person clicking and the person affected are the same, so the card is the confirm), and the page re-renders from the endpoint's refreshed claim. In-progress statuses now show an estimated-payout card framed as post-depreciation/deductible with "the claims officer confirms the final amount". The timeline gives the engine's events friendly titles ("Automatic assessment", "Your No-Claim Bonus decision") and hides internal SLA_BREACH alerts (#46).
+
+Ops desk: an "Engine decision" card on claim detail — the one-line reason (e.g. "R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track"), when it was decided, the estimated payable, and for NCB-pending claims the amount at stake; a "Run SLA" button in the header runs the B5 job at real now and toasts a readable one-line summary per action, reloading the queue.
+
+Verified end to end through both apps' proxies: reset → wizard filing (no claim_id, exactly what the UI sends) → CL-0117 FAST_TRACK_APPROVED ₹6,750 visible instantly in the ops desk with its engine line; PC-7 facts → CUSTOMER_CONFIRMATION_PENDING [NCB_ADVISORY] → Continue → FAST_TRACK_APPROVED ₹3,300 with "(R6 advisory acknowledged)" on the re-triage line and the full event story (FILED → TRIAGED → NCB_DECISION → TRIAGED); Run-SLA at real now fired CL-0111 reminder, CL-0113 auto-close, CL-0115 breach. Both apps typecheck + build clean (their build scripts run tsc first). Decisions #46–48 logged. Committed and pushed.
+
+Phase 5 is done: engine, endpoints, both UIs, 7/7 on the practice checker. Next per plan.md §6: Phase 6 — the README (run in ≤3 commands, architecture, full API docs) and checking the kit's other deliverables, then Render deployment only after docs. Level 3 (the agent) stays gated on the PO's go-ahead.
+
 
 8. now i would like to transfer the building process to a more capable model so i would like to you make a plan.md for all the future plans and changes that u aregoing to think and also refer the newer model to refer to what all prereqs before going on all out and all then things that he needs to take in consideration while building and all the context
 
