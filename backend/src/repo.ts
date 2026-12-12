@@ -1,6 +1,7 @@
 import { db } from './db.js'
 import type { NewClaim } from './types.js'
 import { evaluateNewClaim, type EngineDecision, type EnginePolicy } from './engine/index.js'
+import { REQUIRED_DOCS } from './engine/documents.js'
 import { APPROVED_STATUSES, daysBetween, liveDuplicates } from './engine/flags.js'
 import { evaluateSla } from './engine/sla.js'
 import { filingNotifications } from './engine/notifications.js'
@@ -350,12 +351,356 @@ export function getClaimDetail(claimId: string): unknown | null {
     policy: policy ? serializePolicy(policy) : null,
     garage: { garage_id: row.garage_id, name: row.garage_name, city: row.garage_city, network: !!row.garage_network },
     documents,
+    files: listClaimFiles(claimId),
     estimate,
+    garage_review: getGarageReviewForClaim(claimId),
+    estimate_offer: getLatestEstimateOffer(claimId),
     flags,
     events,
     notifications,
     engine_decision: triaged ? { reason: triaged.detail, at: triaged.at } : null,
   }
+}
+
+export type GarageReviewOutcome = 'ESTIMATE_PROVIDED' | 'NEEDS_MORE_INFO'
+export type GaragePhotoAssessment = 'MATCHES_DAMAGE' | 'NEEDS_MORE_PHOTOS' | 'NO_PHOTOS'
+
+export interface GarageAssessmentInput {
+  outcome: GarageReviewOutcome
+  photo_assessment: GaragePhotoAssessment
+  note: string
+  estimate: { item: string; part_type: string; amount_inr: number }[]
+}
+
+function getGarageReviewById(reviewId: number): unknown | null {
+  const row = db.prepare(`
+    SELECT gr.*, g.name AS garage_name, g.city AS garage_city
+    FROM garage_reviews gr
+    JOIN garages g ON g.garage_id = gr.garage_id
+    WHERE gr.id = ?
+  `).get(reviewId) as any | undefined
+  if (!row) return null
+
+  const assessments = db.prepare(`
+    SELECT id, outcome, photo_assessment, note, submitted_at
+    FROM garage_assessments
+    WHERE review_id = ?
+    ORDER BY id DESC
+  `).all(reviewId) as any[]
+
+  return {
+    id: row.id,
+    claim_id: row.claim_id,
+    garage_id: row.garage_id,
+    garage_name: row.garage_name,
+    garage_city: row.garage_city,
+    status: row.status,
+    sent_at: row.sent_at,
+    updated_at: row.updated_at,
+    assessments: assessments.map((assessment) => ({
+      ...assessment,
+      estimate: db.prepare(`
+        SELECT item, part_type, amount_inr
+        FROM garage_assessment_lines
+        WHERE assessment_id = ?
+        ORDER BY id
+      `).all(assessment.id),
+    })),
+  }
+}
+
+export function getGarageReviewForClaim(claimId: string): unknown | null {
+  const row = db.prepare('SELECT id FROM garage_reviews WHERE claim_id = ?').get(claimId) as { id: number } | undefined
+  return row ? getGarageReviewById(row.id) : null
+}
+
+export type DispatchGarageReviewResult =
+  | { ok: false; code: 'CLAIM_NOT_FOUND' | 'REVIEW_ALREADY_SUBMITTED' | 'PHOTOS_REQUIRED'; message: string }
+  | { ok: true; review: unknown }
+
+/** Ops sends a claim to the garage already selected on the customer filing.
+ *  The garage inspects the damage photos, so a claim without at least one
+ *  uploaded (not-rejected) photo cannot be dispatched. */
+export function dispatchGarageReview(claimId: string, at: string): DispatchGarageReviewResult {
+  const claim = db.prepare('SELECT claim_id, garage_id FROM claims WHERE claim_id = ?').get(claimId) as
+    | { claim_id: string; garage_id: string }
+    | undefined
+  if (!claim) return { ok: false, code: 'CLAIM_NOT_FOUND', message: `No claim ${claimId}` }
+
+  const photoCount = db
+    .prepare("SELECT COUNT(*) AS n FROM claim_document_files WHERE claim_id = ? AND doc_type = 'PHOTOS' AND status IN ('PENDING','CONFIRMED')")
+    .get(claimId) as { n: number }
+  if (photoCount.n === 0) {
+    return { ok: false, code: 'PHOTOS_REQUIRED', message: 'Upload at least one photo of the damage before sending the claim to the garage.' }
+  }
+
+  const existing = db.prepare('SELECT id, status FROM garage_reviews WHERE claim_id = ?').get(claimId) as
+    | { id: number; status: string }
+    | undefined
+  if (existing?.status === 'PENDING') return { ok: true, review: getGarageReviewById(existing.id) }
+  if (existing?.status === 'ESTIMATE_SUBMITTED') {
+    return { ok: false, code: 'REVIEW_ALREADY_SUBMITTED', message: 'The garage has already submitted an assessment for this claim.' }
+  }
+
+  let reviewId: number
+  if (existing) {
+    db.prepare("UPDATE garage_reviews SET status = 'PENDING', sent_at = ?, updated_at = ? WHERE id = ?").run(at, at, existing.id)
+    reviewId = existing.id
+  } else {
+    const result = db.prepare(`
+      INSERT INTO garage_reviews (claim_id, garage_id, status, sent_at, updated_at)
+      VALUES (?, ?, 'PENDING', ?, ?)
+    `).run(claimId, claim.garage_id, at, at)
+    reviewId = Number(result.lastInsertRowid)
+  }
+  addEvent(claimId, at, 'ops', 'GARAGE_REVIEW_REQUESTED', `Sent to the garage for an independent repair assessment (photos included)`)
+  return { ok: true, review: getGarageReviewById(reviewId) }
+}
+
+export function listGarageReviewInbox(garageId: string): unknown[] {
+  const rows = db.prepare(`
+    SELECT id, claim_id FROM garage_reviews
+    WHERE garage_id = ?
+    ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'MORE_INFO_REQUESTED' THEN 1 ELSE 2 END, updated_at DESC
+  `).all(garageId) as { id: number; claim_id: string }[]
+
+  return rows.map((row) => ({
+    review: getGarageReviewById(row.id),
+    claim: getClaimDetail(row.claim_id),
+  }))
+}
+
+export type GarageReviewAccessResult =
+  | { ok: false; code: 'REVIEW_NOT_FOUND' | 'GARAGE_MISMATCH'; message: string }
+  | { ok: true; review: unknown; claim: unknown }
+
+export function getGarageReviewForGarage(reviewId: number, garageId: string): GarageReviewAccessResult {
+  const review = getGarageReviewById(reviewId) as { id: number; claim_id: string; garage_id: string } | null
+  if (!review) return { ok: false, code: 'REVIEW_NOT_FOUND', message: `No garage review ${reviewId}` }
+  if (review.garage_id !== garageId) return { ok: false, code: 'GARAGE_MISMATCH', message: 'This review is assigned to another garage.' }
+  return { ok: true, review, claim: getClaimDetail(review.claim_id) }
+}
+
+export type SubmitGarageAssessmentResult =
+  | { ok: false; code: 'REVIEW_NOT_FOUND' | 'GARAGE_MISMATCH' | 'REVIEW_NOT_PENDING'; message: string }
+  | { ok: true; review: unknown; claim: unknown }
+
+/** Appends a garage assessment version; it never edits the insurer claim or customer estimate. */
+export function submitGarageAssessment(
+  reviewId: number,
+  garageId: string,
+  input: GarageAssessmentInput,
+  at: string,
+): SubmitGarageAssessmentResult {
+  const review = db.prepare('SELECT id, claim_id, garage_id, status FROM garage_reviews WHERE id = ?').get(reviewId) as
+    | { id: number; claim_id: string; garage_id: string; status: string }
+    | undefined
+  if (!review) return { ok: false, code: 'REVIEW_NOT_FOUND', message: `No garage review ${reviewId}` }
+  if (review.garage_id !== garageId) return { ok: false, code: 'GARAGE_MISMATCH', message: 'This review is assigned to another garage.' }
+  if (review.status !== 'PENDING' && review.status !== 'MORE_INFO_REQUESTED') {
+    return { ok: false, code: 'REVIEW_NOT_PENDING', message: 'This garage review is not awaiting an assessment.' }
+  }
+
+  const write = db.transaction(() => {
+    const assessment = db.prepare(`
+      INSERT INTO garage_assessments (review_id, outcome, photo_assessment, note, submitted_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(reviewId, input.outcome, input.photo_assessment, input.note, at)
+    const assessmentId = Number(assessment.lastInsertRowid)
+    const insertLine = db.prepare(`
+      INSERT INTO garage_assessment_lines (assessment_id, item, part_type, amount_inr)
+      VALUES (?, ?, ?, ?)
+    `)
+    for (const line of input.estimate) insertLine.run(assessmentId, line.item, line.part_type, line.amount_inr)
+    const status = input.outcome === 'ESTIMATE_PROVIDED' ? 'ESTIMATE_SUBMITTED' : 'MORE_INFO_REQUESTED'
+    db.prepare('UPDATE garage_reviews SET status = ?, updated_at = ? WHERE id = ?').run(status, at, reviewId)
+
+    const garageName = db.prepare('SELECT name FROM garages WHERE garage_id = ?').get(review.garage_id) as { name: string } | undefined
+    if (input.outcome === 'ESTIMATE_PROVIDED') {
+      const total = input.estimate.reduce((sum, line) => sum + line.amount_inr, 0)
+      addEvent(review.claim_id, at, 'system', 'GARAGE_ASSESSMENT', `${garageName?.name ?? review.garage_id} provided a repair assessment totalling ₹${total.toLocaleString('en-IN')}: ${input.note}`)
+    } else {
+      addEvent(review.claim_id, at, 'system', 'GARAGE_ASSESSMENT', `${garageName?.name ?? review.garage_id} needs more information: ${input.note}`)
+      addNotification(review.claim_id, 'ops_lead', 'GARAGE_MORE_INFO', { claim_id: review.claim_id, note: input.note }, at)
+    }
+  })
+  write()
+
+  const updatedReview = getGarageReviewById(reviewId)
+  return { ok: true, review: updatedReview, claim: getClaimDetail(review.claim_id) }
+}
+
+// ---------------------------------------------------------------------------
+// Updated-estimate offer: the garage's assessed estimate, recalculated and sent
+// to the customer, who chooses to go ahead or fall back to what they filed.
+// ---------------------------------------------------------------------------
+
+export interface EstimateOffer {
+  id: number
+  claim_id: string
+  assessment_id: number | null
+  lines: { item: string; part_type: string; amount_inr: number }[]
+  customer_total_inr: number
+  proposed_total_inr: number
+  proposed_payable_inr: number
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED'
+  created_at: string
+  decided_at: string | null
+}
+
+function serializeEstimateOffer(row: any): EstimateOffer {
+  return {
+    id: row.id,
+    claim_id: row.claim_id,
+    assessment_id: row.assessment_id,
+    lines: JSON.parse(row.lines_json) as EstimateOffer['lines'],
+    customer_total_inr: row.customer_total_inr,
+    proposed_total_inr: row.proposed_total_inr,
+    proposed_payable_inr: row.proposed_payable_inr,
+    status: row.status,
+    created_at: row.created_at,
+    decided_at: row.decided_at,
+  }
+}
+
+/** The claim's newest estimate offer (pending or already decided). */
+export function getLatestEstimateOffer(claimId: string): EstimateOffer | null {
+  const row = db
+    .prepare('SELECT * FROM claim_estimate_offers WHERE claim_id = ? ORDER BY id DESC LIMIT 1')
+    .get(claimId) as any | undefined
+  return row ? serializeEstimateOffer(row) : null
+}
+
+export type CreateOfferResult =
+  | { ok: false; code: 'CLAIM_NOT_FOUND' | 'ASSESSMENT_NOT_FOUND' | 'NO_GARAGE_ESTIMATE' | 'OFFER_PENDING'; message: string }
+  | { ok: true; offer: EstimateOffer; detail: unknown }
+
+/** Ops turns a garage assessment into a customer-facing offer: the garage's lines
+ *  become the proposed repair estimate and the payable amount is recalculated by
+ *  the engine on the same facts. Nothing about the claim changes until the
+ *  customer decides. */
+export function createEstimateOffer(claimId: string, assessmentId: number, at: string): CreateOfferResult {
+  const claim = db.prepare('SELECT claim_id, policy_no FROM claims WHERE claim_id = ?').get(claimId) as
+    | { claim_id: string; policy_no: string }
+    | undefined
+  if (!claim) return { ok: false, code: 'CLAIM_NOT_FOUND', message: `No claim ${claimId}` }
+
+  const assessment = db.prepare(`
+    SELECT ga.id, ga.outcome, gr.claim_id
+    FROM garage_assessments ga
+    JOIN garage_reviews gr ON gr.id = ga.review_id
+    WHERE ga.id = ?
+  `).get(assessmentId) as { id: number; outcome: string; claim_id: string } | undefined
+  if (!assessment || assessment.claim_id !== claimId) {
+    return { ok: false, code: 'ASSESSMENT_NOT_FOUND', message: `No garage assessment #${assessmentId} on claim ${claimId}` }
+  }
+  if (assessment.outcome !== 'ESTIMATE_PROVIDED') {
+    return { ok: false, code: 'NO_GARAGE_ESTIMATE', message: 'That assessment asked for more information and carries no estimate to offer.' }
+  }
+
+  const pending = db
+    .prepare("SELECT 1 FROM claim_estimate_offers WHERE claim_id = ? AND status = 'PENDING'")
+    .get(claimId)
+  if (pending) {
+    return { ok: false, code: 'OFFER_PENDING', message: 'An updated estimate is already waiting for the customer’s decision.' }
+  }
+
+  const garageLines = db
+    .prepare('SELECT item, part_type, amount_inr FROM garage_assessment_lines WHERE assessment_id = ? ORDER BY id')
+    .all(assessmentId) as EstimateOffer['lines']
+  if (garageLines.length === 0) {
+    return { ok: false, code: 'NO_GARAGE_ESTIMATE', message: 'That assessment carries no estimate lines.' }
+  }
+
+  // The recalculated payout: same facts, the garage's lines instead of the filed ones.
+  const policy = getPolicyForEngine(claim.policy_no)
+  const claimRow = db
+    .prepare(`
+      SELECT c.claim_type, c.incident_date, c.reported_at,
+             c.driver_had_valid_licence, c.alcohol_involved, c.commercial_use, c.cause
+      FROM claims c WHERE c.claim_id = ?
+    `)
+    .get(claimId) as any
+  const garage = db
+    .prepare('SELECT network FROM garages g JOIN claims c ON c.garage_id = g.garage_id WHERE c.claim_id = ?')
+    .get(claimId) as { network: number } | undefined
+  if (!policy || !claimRow || !garage) return { ok: false, code: 'CLAIM_NOT_FOUND', message: `No claim ${claimId}` }
+
+  const redecision = evaluateNewClaim({
+    claim: {
+      claim_type: claimRow.claim_type,
+      incident_date: claimRow.incident_date,
+      reported_at: claimRow.reported_at,
+      declarations: {
+        driver_had_valid_licence: !!claimRow.driver_had_valid_licence,
+        alcohol_involved: !!claimRow.alcohol_involved,
+        commercial_use: !!claimRow.commercial_use,
+        cause: claimRow.cause,
+      },
+      documents_submitted: (db.prepare('SELECT doc_type FROM claim_documents WHERE claim_id = ?').all(claimId) as { doc_type: string }[]).map((d) => d.doc_type),
+      estimate: garageLines,
+    },
+    policy,
+    garage: { network: !!garage.network },
+    priorClaimsOnPolicy: getPriorClaimsOnPolicy(claim.policy_no, claimId),
+    skipR6: true,
+  })
+
+  const customerTotal = (db.prepare('SELECT COALESCE(SUM(amount_inr), 0) AS total FROM claim_estimate_lines WHERE claim_id = ?').get(claimId) as { total: number }).total
+  const proposedTotal = garageLines.reduce((sum, line) => sum + line.amount_inr, 0)
+
+  const insert = db.transaction(() => {
+    const result = db.prepare(`
+      INSERT INTO claim_estimate_offers (claim_id, assessment_id, lines_json, customer_total_inr, proposed_total_inr, proposed_payable_inr, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(claimId, assessmentId, JSON.stringify(garageLines), customerTotal, proposedTotal, redecision.estimatedPayableInr, at)
+    const offerId = Number(result.lastInsertRowid)
+    addEvent(claimId, at, 'ops', 'ESTIMATE_OFFER_SENT', `Updated repair estimate (₹${proposedTotal.toLocaleString('en-IN')} vs customer's ₹${customerTotal.toLocaleString('en-IN')}) sent to the customer for a decision`)
+    addNotification(claimId, 'customer', 'ESTIMATE_UPDATE_PROPOSED', { claim_id: claimId, proposed_total_inr: proposedTotal, customer_total_inr: customerTotal }, at)
+    return offerId
+  })
+  const offerId = insert()
+
+  const offer = serializeEstimateOffer(db.prepare('SELECT * FROM claim_estimate_offers WHERE id = ?').get(offerId))
+  return { ok: true, offer, detail: getClaimDetail(claimId) }
+}
+
+export type DecideOfferResult =
+  | { ok: false; code: 'CLAIM_NOT_FOUND' | 'NO_PENDING_OFFER'; message: string }
+  | { ok: true; offer: EstimateOffer; detail: unknown }
+
+/** The customer's call on the updated estimate. Going ahead replaces the claim's
+ *  repair estimate with the offered lines and moves the payable amount; falling
+ *  back leaves the filed estimate exactly as it was. Either way the choice is
+ *  audited and the offer is closed. */
+export function decideEstimateOffer(claimId: string, decision: 'ACCEPTED' | 'DECLINED', at: string): DecideOfferResult {
+  const claim = db.prepare('SELECT claim_id FROM claims WHERE claim_id = ?').get(claimId) as { claim_id: string } | undefined
+  if (!claim) return { ok: false, code: 'CLAIM_NOT_FOUND', message: `No claim ${claimId}` }
+
+  const offer = db
+    .prepare("SELECT * FROM claim_estimate_offers WHERE claim_id = ? AND status = 'PENDING' ORDER BY id DESC LIMIT 1")
+    .get(claimId) as any | undefined
+  if (!offer) return { ok: false, code: 'NO_PENDING_OFFER', message: 'There is no updated estimate waiting for a decision.' }
+
+  const apply = db.transaction(() => {
+    if (decision === 'ACCEPTED') {
+      const lines = JSON.parse(offer.lines_json) as EstimateOffer['lines']
+      db.prepare('DELETE FROM claim_estimate_lines WHERE claim_id = ?').run(claimId)
+      const insertLine = db.prepare('INSERT INTO claim_estimate_lines (claim_id, item, part_type, amount_inr) VALUES (?, ?, ?, ?)')
+      for (const line of lines) insertLine.run(claimId, line.item, line.part_type, line.amount_inr)
+      db.prepare('UPDATE claims SET estimated_payable_inr = ? WHERE claim_id = ?').run(offer.proposed_payable_inr, claimId)
+      db.prepare("UPDATE claim_estimate_offers SET status = 'ACCEPTED', decided_at = ? WHERE id = ?").run(at, offer.id)
+      addEvent(claimId, at, 'customer', 'ESTIMATE_DECIDED', `Customer accepted the updated repair estimate (₹${offer.proposed_total_inr.toLocaleString('en-IN')})`)
+      addNotification(claimId, 'customer', 'ESTIMATE_UPDATED', { claim_id: claimId, proposed_total_inr: offer.proposed_total_inr }, at)
+    } else {
+      db.prepare("UPDATE claim_estimate_offers SET status = 'DECLINED', decided_at = ? WHERE id = ?").run(at, offer.id)
+      addEvent(claimId, at, 'customer', 'ESTIMATE_DECIDED', 'Customer kept the original repair estimate')
+    }
+  })
+  apply()
+
+  const updated = serializeEstimateOffer(db.prepare('SELECT * FROM claim_estimate_offers WHERE id = ?').get(offer.id))
+  return { ok: true, offer: updated, detail: getClaimDetail(claimId) }
 }
 
 // ---------------------------------------------------------------------------
@@ -724,5 +1069,148 @@ export function addCustomerDocuments(claimId: string, docs: string[], at: string
     }
   })
   submit()
+  return { ok: true, detail: getClaimDetail(claimId) }
+}
+
+// ---------------------------------------------------------------------------
+// Document file uploads (photos / scans / PDFs), stored as BLOBs in the claims
+// database. The customer sends actual files; a human on the ops dashboard
+// confirms or rejects each one. On a DOCS_PENDING claim only a *confirmed* file
+// makes its document "provided" — and that confirmation funnels through the same
+// addCustomerDocuments path as every other submission, so the engine (R3→R8)
+// stays the only decider of what the claim becomes next.
+// ---------------------------------------------------------------------------
+
+export const MAX_FILE_BYTES = 5 * 1024 * 1024
+export const MAX_FILES_PER_UPLOAD = 4
+
+export interface UploadedFileInput {
+  file_name: string
+  mime_type: string
+  data: Buffer
+}
+
+export interface ClaimFileMeta {
+  id: number
+  claim_id: string
+  doc_type: string
+  file_name: string
+  mime_type: string
+  size_bytes: number
+  status: 'PENDING' | 'CONFIRMED' | 'REJECTED'
+  uploaded_at: string
+  verified_at: string | null
+  verified_by: string | null
+  /** Where the bytes can be fetched (works directly as an <img src>). */
+  url: string
+}
+
+const FILE_COLUMNS = 'id, claim_id, doc_type, file_name, mime_type, size_bytes, status, uploaded_at, verified_at, verified_by'
+
+function serializeFileRow(row: any): ClaimFileMeta {
+  return {
+    id: row.id,
+    claim_id: row.claim_id,
+    doc_type: row.doc_type,
+    file_name: row.file_name,
+    mime_type: row.mime_type,
+    size_bytes: row.size_bytes,
+    status: row.status,
+    uploaded_at: row.uploaded_at,
+    verified_at: row.verified_at,
+    verified_by: row.verified_by,
+    url: `/api/claims/${row.claim_id}/documents/files/${row.id}`,
+  }
+}
+
+/** File metadata for a claim (never the bytes — those go through the file endpoint). */
+export function listClaimFiles(claimId: string): ClaimFileMeta[] {
+  const rows = db
+    .prepare(`SELECT ${FILE_COLUMNS} FROM claim_document_files WHERE claim_id = ? ORDER BY id`)
+    .all(claimId) as any[]
+  return rows.map(serializeFileRow)
+}
+
+export type AddFilesResult =
+  | { ok: false; code: 'CLAIM_NOT_FOUND' | 'BAD_DOC_TYPE' | 'NO_FILES'; message: string }
+  | { ok: true; files: ClaimFileMeta[]; detail: unknown }
+
+/** Stores the customer's uploaded files for one document type. Rows start PENDING —
+ *  nothing here touches claim_documents or triage; verification is a human's call.
+ *  Filing-time uploads behave the same (the ticked doc is already recorded there),
+ *  so ops can still review what was attached. */
+export function addClaimFiles(claimId: string, docType: string, files: UploadedFileInput[], at: string): AddFilesResult {
+  const claim = db
+    .prepare('SELECT claim_id, claim_type FROM claims WHERE claim_id = ?')
+    .get(claimId) as { claim_id: string; claim_type: string } | undefined
+  if (!claim) return { ok: false, code: 'CLAIM_NOT_FOUND', message: `No claim ${claimId}` }
+  if (!files.length) return { ok: false, code: 'NO_FILES', message: 'Attach at least one file' }
+  const allowed = REQUIRED_DOCS[claim.claim_type] ?? []
+  if (!allowed.includes(docType)) {
+    return { ok: false, code: 'BAD_DOC_TYPE', message: `${docType} is not a required document for a ${claim.claim_type} claim` }
+  }
+
+  const ids: number[] = []
+  const insert = db.transaction(() => {
+    const stmt = db
+      .prepare(`INSERT INTO claim_document_files (claim_id, doc_type, file_name, mime_type, size_bytes, data, uploaded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    for (const f of files) {
+      const info = stmt.run(claimId, docType, f.file_name, f.mime_type, f.data.length, f.data, at)
+      ids.push(Number(info.lastInsertRowid))
+    }
+    addEvent(
+      claimId,
+      at,
+      'customer',
+      'DOCS_UPLOADED',
+      `Uploaded ${files.length} file(s) for ${docType}: ${files.map((f) => f.file_name).join(', ')}`,
+    )
+  })
+  insert()
+
+  const rows = ids.map((id) =>
+    db.prepare(`SELECT ${FILE_COLUMNS} FROM claim_document_files WHERE id = ?`).get(id),
+  ) as any[]
+  return { ok: true, files: rows.map(serializeFileRow), detail: getClaimDetail(claimId) }
+}
+
+/** An uploaded file's bytes — the <img src> behind both dashboards' previews. */
+export function getClaimFileBlob(claimId: string, fileId: number): { file_name: string; mime_type: string; data: Buffer } | null {
+  const row = db
+    .prepare('SELECT file_name, mime_type, data FROM claim_document_files WHERE claim_id = ? AND id = ?')
+    .get(claimId, fileId) as { file_name: string; mime_type: string; data: Buffer } | undefined
+  return row ?? null
+}
+
+export type VerifyFileResult =
+  | { ok: false; code: 'FILE_NOT_FOUND'; message: string }
+  | { ok: true; detail: unknown }
+
+/** Ops verification of one uploaded file (the B4 principle: a human confirms).
+ *  CONFIRMED → audited, and if the claim is waiting for documents the doc is
+ *  recorded and triage re-runs (claim moves forward). REJECTED → audited, the
+ *  customer is told to re-send, and the document stays missing. */
+export function verifyClaimFile(claimId: string, fileId: number, decision: 'CONFIRMED' | 'REJECTED', at: string): VerifyFileResult {
+  const file = db
+    .prepare('SELECT id, doc_type, file_name FROM claim_document_files WHERE claim_id = ? AND id = ?')
+    .get(claimId, fileId) as { id: number; doc_type: string; file_name: string } | undefined
+  if (!file) return { ok: false, code: 'FILE_NOT_FOUND', message: `No file #${fileId} on claim ${claimId}` }
+
+  const apply = db.transaction(() => {
+    db.prepare('UPDATE claim_document_files SET status = ?, verified_at = ?, verified_by = ? WHERE id = ?').run(decision, at, 'ops', fileId)
+    if (decision === 'CONFIRMED') {
+      addEvent(claimId, at, 'ops', 'FILE_VERIFIED', `Confirmed ${file.file_name} (${file.doc_type})`)
+    } else {
+      addEvent(claimId, at, 'ops', 'FILE_REJECTED', `Rejected ${file.file_name} (${file.doc_type}) — customer asked to re-send`)
+      addNotification(claimId, 'customer', 'DOCS_REJECTED', { claim_id: claimId, doc_type: file.doc_type, file_name: file.file_name }, at)
+    }
+  })
+  apply()
+
+  if (decision === 'CONFIRMED') {
+    const claim = db.prepare('SELECT status FROM claims WHERE claim_id = ?').get(claimId) as { status: string } | undefined
+    if (claim?.status === 'DOCS_PENDING') addCustomerDocuments(claimId, [file.doc_type], at)
+  }
   return { ok: true, detail: getClaimDetail(claimId) }
 }

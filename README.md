@@ -1,17 +1,19 @@
 # ClaimDesk
 
-A motor-claims workspace in three parts: a customer app for filing and tracking a claim on the worst day of the month; an ops desk where claims triage themselves — a pure TypeScript rules engine (depreciation, document checks, risk flags, R1–R8 triage, SLA job) decides, and the humans confirm; and an automation console that shows every machine-written message in one feed. Every decision the engine makes is written to the audit trail in one plain-language line, e.g. *"R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track"*.
+A motor-claims workspace with separate customer, ops, automation, and garage-review screens. A pure TypeScript rules engine handles depreciation, document checks, risk flags, R1–R8 triage, and SLA actions; humans remain responsible for claim decisions. The garage desk reviews customer-uploaded photos and submits a separate repair assessment for ops to compare. Every engine decision is written to the audit trail in one plain-language line, e.g. *"R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track"*.
 
 ## Run it (3 commands or fewer)
 
 Requires Node 20+. The backend seeds its own SQLite database from the kit data on first boot — no migration or setup step.
 
 ```bash
-npm run install:all   # installs backend + both frontends
-npm run dev           # api on :8000, customer app on :3000, ops desk on :3001
+npm run install:all   # installs backend + all frontends
+npm run dev           # api :8000, customer :3000, ops :3001, console :3002, garage :3003
 ```
 
-Then open **http://localhost:3000** (customer), **http://localhost:3001** (ops) and **http://localhost:3002** (automation console).
+Then open **http://localhost:3000** (customer), **http://localhost:3001** (ops), **http://localhost:3002** (automation console), and **http://localhost:3003** (garage review).
+
+The garage screen uses a garage selector for local demo access; it is not authentication. Do not expose it on a public network until garage identity and API authorization are implemented.
 
 Useful extras: `npm test` (105 backend tests), `python 2-student-kit/check_practice.py http://localhost:8000` (the kit's practice scorer).
 
@@ -23,17 +25,19 @@ flowchart LR
         CUST["Customer app<br/>file wizard + tracker<br/>:3000"]
         OPS["Ops desk<br/>queue + claim detail<br/>:3001"]
         CONSOLE["Automation console<br/>B4 outbox feed + Run SLA<br/>:3002"]
+        GARAGE["Garage review<br/>photos + repair assessment<br/>:3003"]
     end
     subgraph Backend["Express API (:8000)"]
         ROUTES["routes/ (zod validation)"]
         REPO["repo.ts (all SQL + audited writes)"]
         ENGINE["engine/ (pure TypeScript, zero LLM)<br/>depreciation · documents · payout · flags<br/>triage R1-R8 · notifications · SLA"]
     end
-    DB[("SQLite<br/>better-sqlite3<br/>9 tables, seed-on-boot")]
+    DB[("SQLite<br/>better-sqlite3<br/>16 tables, seed-on-boot")]
 
     CUST -- "fetch /api" --> ROUTES
     OPS -- "fetch /api" --> ROUTES
     CONSOLE -- "fetch /api" --> ROUTES
+    GARAGE -- "fetch /api" --> ROUTES
     ROUTES --> REPO
     REPO -- "reads passed in,<br/>decisions applied" --> ENGINE
     REPO --> DB
@@ -44,8 +48,9 @@ flowchart LR
 | Customer app | 3000 | 5-step filing wizard (policy → incident → garage → docs/estimate → review), claim tracker with timeline, "Still needed from you" document buttons, NCB Continue/Withdraw |
 | Ops app | 3001 | Filterable queue with stat chips and SLA-age badges, claim detail with declarations checklist, engine-decision card, audited status changes, Run-SLA button |
 | Automation console | 3002 | The desk-wide B4 outbox: every message the engine and the SLA job wrote, rendered as sentences with recipients and payloads; Run-SLA trigger; strips claims in REJECT_RECOMMENDED where the customer deliberately hasn't been told yet |
+| Garage review app | 3003 | Garage-scoped inbox for ops-assigned claims, actual customer-uploaded photo previews, customer estimate comparison, and versioned repair assessments returned to ops. Does not change claim status or insurer payout. |
 | Backend API | 8000 | Express + zod; all business rules live in `backend/src/engine/` (pure functions, DB reads passed in — the same `evaluateNewClaim()` runs on filing, on R6-continue, and in tests) |
-| SQLite | — | `backend/data/claims.db`, seeded from `backend/seed/*.json` on first boot; `POST /api/admin/reset` restores the exact seed data any time. The file is durable — every claim, event and notification survives restarts; only new activity or the reset ever changes it |
+| SQLite | — | `backend/data/claims.db`, seeded from `backend/seed/*.json` on first boot; `POST /api/admin/reset` restores the exact seed data any time. Garage referrals and assessments are separate from customer estimates and insurance decisions. |
 
 ## API documentation
 
@@ -171,13 +176,47 @@ Response: the policy (holder, vehicle, IDV, period, zero-dep add-on, NCB %, base
 What it does: the garage directory with network flags (cashless vs reimbursement).
 Response: `{"garages": [{"garage_id": "G-01", "name": "…", "city": "…", "network": true}]}`
 
-## Level 3 option chosen: 3B (reviewer copilot) — *not built; gated*
+### POST /api/claims/:claimId/garage-review
+What it does: ops sends the claim, customer-uploaded files, and customer estimate to the garage assigned during filing. This creates a separate garage-review record; it does not change insurer claim status or payout. Repeating while pending is idempotent; ops can resend after the garage requests more information.
+Request body: `{}`.
+Response (201): `{"review": {"id": 1, "claim_id": "CL-0117", "garage_id": "G-01", "status": "PENDING"}}`.
+Errors: 404 unknown claim; 409 an assessment has already been submitted.
 
-The competition gates Level 3 on the product owner's go-ahead after Levels 1–2 check out; that confirmation hasn't arrived, so no agent code ships. The chosen option if it is green-lit: **3B, the reviewer copilot for ops** — for `MANUAL_REVIEW`/`SENIOR_REVIEW` claims it would investigate only through exposed tools (policy, claim history, payout recompute, flags), recommend a decision with clause references, and draft the customer message, with a human approving every outcome; every tool call would stream to the UI and every write would go through the same audited paths (actor `agent`). Rationale in `DECISION_LOG.md`; spec in `plan.md` §7.
+### GET /api/garage/reviews?garage_id=G-01
+What it does: lists only reviews assigned to the selected garage, including claim details, uploaded-file metadata, and the customer estimate.
+Response: `{"reviews": [{"review": {"id": 1, "status": "PENDING"}, "claim": {"claim_id": "CL-0117", "files": [], "estimate": []}}]}`.
+Errors: 400 missing `garage_id`; 404 unknown garage.
+
+### GET /api/garage/reviews/:reviewId?garage_id=G-01
+What it does: returns one garage assignment and claim detail only when the garage ID matches the assignment.
+Response: `{"review": {"id": 1, "assessments": []}, "claim": {"claim_id": "CL-0117"}}`.
+Errors: 400 invalid review request; 403 assignment belongs to another garage; 404 unknown review.
+
+### POST /api/garage/reviews/:reviewId/assessments
+What it does: appends a garage assessment version for ops to review. `ESTIMATE_PROVIDED` requires one or more estimate lines; `NEEDS_MORE_INFO` can be used when photos or claim details are insufficient. This never updates the customer estimate, insurer payout, or claim status.
+Request body:
+```json
+{
+  "garage_id": "G-01",
+  "outcome": "ESTIMATE_PROVIDED",
+  "photo_assessment": "MATCHES_DAMAGE",
+  "note": "Bumper damage is consistent with the reported impact.",
+  "estimate": [{"item": "Bumper replacement", "part_type": "plastic", "amount_inr": 12000}]
+}
+```
+`photo_assessment` is `MATCHES_DAMAGE | NEEDS_MORE_PHOTOS | NO_PHOTOS`; `outcome` is `ESTIMATE_PROVIDED | NEEDS_MORE_INFO`.
+Response (201): `{"review": {"status": "ESTIMATE_SUBMITTED", "assessments": [...]}, "claim": {...}}`.
+Errors: 400 invalid assessment; 403 garage mismatch; 404 unknown review; 409 review is not awaiting an assessment.
+
+Garage access currently uses a selectable garage ID for the local demo and has no authentication. It is not safe to expose publicly until a real garage identity and API authorization flow is added.
+
+## Level 3 option selected: 3A (customer claim-filing assistant)
+
+The customer assistant gathers claim facts in natural language, previews them with the deterministic Level 2 engine, and only files the reviewed draft after the customer confirms. The model does not make coverage or payout decisions. Gateway access requires a local `backend/.env` key and available budget; never expose the key in frontend code.
 
 ## What's done, what isn't
 
-- [x] **Level 1** — customer app (wizard, tracker, timeline, document resend buttons, NCB decision, payout estimates) and ops desk (filterable queue, claim detail with declarations checklist and engine-decision card, audited status changes, Run-SLA button, reset), plus the automation console (desk-wide B4 outbox feed, Run-SLA trigger, the human-confirm-before-rejecting strip). 105 backend tests green.
+- [x] **Level 1** — customer app (wizard, tracker, timeline, document uploads, NCB decision, payout estimates), ops desk (filterable queue, claim detail with declarations checklist, uploaded-file verification, audited status changes, Run-SLA button, reset), automation console, and garage assessment desk on port 3003.
 - [x] **Level 2** — the full rules engine: payout math (depreciation buckets, zero-dep 2-claim limit, deductible, IDV clamp, theft/total-loss = IDV − ₹1,000), B1 documents, B2 flags, R1–R8 triage, B4 outbox, B5 SLA job, R6 customer follow-through. `python3 check_practice.py http://localhost:8000` → **7/7**:
 
 ```
@@ -194,7 +233,8 @@ run-sla answered with 3 action(s). Check them against the SLA rules yourself.
 PRACTICE: 7/7 claims match
 ```
 
-- [ ] **Level 3** — not built (gated on the PO's go-ahead, per the brief; option 3B chosen if it arrives).
+- [x] **Garage review** — ops dispatches to the assigned garage; garage views customer evidence and submits a versioned repair assessment for ops comparison. This does not alter insurance decisions.
+- [x] **Level 3 option 3A** — customer filing assistant with human confirmation before filing; requires an active model gateway budget for live turns.
 
 ## Deployment
 

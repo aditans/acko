@@ -3,13 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "install:all": "npm --prefix backend install && npm --prefix frontend/customer install && npm --prefix frontend/ops install && npm --prefix frontend/console install",
-    "dev": "concurrently -n api,customer,ops,console -c blue,green,magenta,cyan \"npm --prefix backend run dev\" \"npm --prefix frontend/customer run dev\" \"npm --prefix frontend/ops run dev\" \"npm --prefix frontend/console run dev\"",
+    "install:all": "npm --prefix backend install && npm --prefix frontend/customer install && npm --prefix frontend/ops install && npm --prefix frontend/console install && npm --prefix frontend/garage install",
+    "dev": "concurrently -n api,customer,ops,console,garage -c blue,green,magenta,cyan,yellow \"npm --prefix backend run dev\" \"npm --prefix frontend/customer run dev\" \"npm --prefix frontend/ops run dev\" \"npm --prefix frontend/console run dev\" \"npm --prefix frontend/garage run dev\"",
     "dev:backend": "npm --prefix backend run dev",
     "dev:customer": "npm --prefix frontend/customer run dev",
     "dev:ops": "npm --prefix frontend/ops run dev",
     "dev:console": "npm --prefix frontend/console run dev",
-    "build": "npm --prefix frontend/customer run build && npm --prefix frontend/ops run build && npm --prefix frontend/console run build && npm --prefix backend run build",
+    "dev:garage": "npm --prefix frontend/garage run dev",
+    "build": "npm --prefix frontend/customer run build && npm --prefix frontend/ops run build && npm --prefix frontend/console run build && npm --prefix frontend/garage run build && npm --prefix backend run build",
     "test": "npm --prefix backend test"
   },
   "devDependencies": {

@@ -70,6 +70,67 @@ db.exec(`
     PRIMARY KEY (claim_id, doc_type)
   );
 
+  -- Uploaded document/image files. The bytes live in the database (BLOB) so an
+  -- upload survives restarts and travels with the SQLite file itself. Every file
+  -- starts PENDING and is only CONFIRMED (or REJECTED) by a human on the ops
+  -- dashboard — a doc counts as "provided" only once at least one of its files is
+  -- confirmed (except at filing, where the customer ticked the doc themselves).
+  CREATE TABLE IF NOT EXISTS claim_document_files (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id    TEXT NOT NULL REFERENCES claims(claim_id) ON DELETE CASCADE,
+    doc_type    TEXT NOT NULL,
+    file_name   TEXT NOT NULL,
+    mime_type   TEXT NOT NULL,
+    size_bytes  INTEGER NOT NULL,
+    data        BLOB NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','CONFIRMED','REJECTED')),
+    uploaded_at TEXT NOT NULL,
+    verified_at TEXT,
+    verified_by TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS garage_reviews (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id   TEXT NOT NULL UNIQUE REFERENCES claims(claim_id) ON DELETE CASCADE,
+    garage_id  TEXT NOT NULL REFERENCES garages(garage_id),
+    status     TEXT NOT NULL CHECK (status IN ('PENDING','ESTIMATE_SUBMITTED','MORE_INFO_REQUESTED')),
+    sent_at    TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS garage_assessments (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id         INTEGER NOT NULL REFERENCES garage_reviews(id) ON DELETE CASCADE,
+    outcome           TEXT NOT NULL CHECK (outcome IN ('ESTIMATE_PROVIDED','NEEDS_MORE_INFO')),
+    photo_assessment  TEXT NOT NULL CHECK (photo_assessment IN ('MATCHES_DAMAGE','NEEDS_MORE_PHOTOS','NO_PHOTOS')),
+    note              TEXT NOT NULL,
+    submitted_at      TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS garage_assessment_lines (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    assessment_id   INTEGER NOT NULL REFERENCES garage_assessments(id) ON DELETE CASCADE,
+    item            TEXT NOT NULL,
+    part_type       TEXT NOT NULL,
+    amount_inr      INTEGER NOT NULL CHECK (amount_inr >= 0)
+  );
+
+  -- An updated repair estimate (usually from the garage assessment) offered to the
+  -- customer. The customer's own lines stay untouched until they explicitly go
+  -- ahead; falling back keeps the original estimate as filed.
+  CREATE TABLE IF NOT EXISTS claim_estimate_offers (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id              TEXT NOT NULL REFERENCES claims(claim_id) ON DELETE CASCADE,
+    assessment_id         INTEGER REFERENCES garage_assessments(id) ON DELETE SET NULL,
+    lines_json            TEXT NOT NULL,
+    customer_total_inr    INTEGER NOT NULL,
+    proposed_total_inr    INTEGER NOT NULL,
+    proposed_payable_inr  INTEGER NOT NULL,
+    status                TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','ACCEPTED','DECLINED')),
+    created_at            TEXT NOT NULL,
+    decided_at            TEXT
+  );
+
   CREATE TABLE IF NOT EXISTS claim_estimate_lines (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     claim_id   TEXT NOT NULL REFERENCES claims(claim_id) ON DELETE CASCADE,
@@ -114,6 +175,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_claims_policy ON claims(policy_no);
   CREATE INDEX IF NOT EXISTS idx_events_claim  ON claim_events(claim_id);
   CREATE INDEX IF NOT EXISTS idx_notifs_claim  ON notifications(claim_id);
+  CREATE INDEX IF NOT EXISTS idx_docfiles_claim ON claim_document_files(claim_id);
+  CREATE INDEX IF NOT EXISTS idx_garage_reviews_garage ON garage_reviews(garage_id, status);
+  CREATE INDEX IF NOT EXISTS idx_garage_assessments_review ON garage_assessments(review_id, id);
 `)
 
 export function getMeta(key: string): string | null {

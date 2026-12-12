@@ -42,6 +42,9 @@ function counts() {
     claims: one('SELECT COUNT(*) AS n FROM claims'),
     documents: one('SELECT COUNT(*) AS n FROM claim_documents'),
     lines: one('SELECT COUNT(*) AS n FROM claim_estimate_lines'),
+    garageReviews: one('SELECT COUNT(*) AS n FROM garage_reviews'),
+    garageAssessments: one('SELECT COUNT(*) AS n FROM garage_assessments'),
+    garageAssessmentLines: one('SELECT COUNT(*) AS n FROM garage_assessment_lines'),
     events: one('SELECT COUNT(*) AS n FROM claim_events'),
     notifications: one('SELECT COUNT(*) AS n FROM notifications'),
   }
@@ -62,6 +65,9 @@ describe('database + reset', () => {
       claims: 13,
       documents: expectedDocs,
       lines: expectedLines,
+      garageReviews: 0,
+      garageAssessments: 0,
+      garageAssessmentLines: 0,
       events: 0,
       notifications: 0,
     })

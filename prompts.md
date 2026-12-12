@@ -515,3 +515,63 @@ The duplicate flow, thought through from the user's seat. The premise "customer 
 What shipped (decision #55): approve one claim, and every live sibling on the same policy with an incident within 3 days automatically moves to REJECT_RECOMMENDED with a D1 engine line naming the approved claim, the DUPLICATE_SUSPECTED flag, and an ops-lead DUPLICATE_RESOLUTION notification — visible in the console's reject strip, one click to confirm. The customer hears nothing yet. The moment a human confirms, the customer's rejection message carries its why: "same incident as your approved claim CL-XXXX — that claim covers it", rendered in their updates card. If the sibling was in the wrong (the incidents were genuinely different), the human overrides instead of confirming — one click either way. Engine invariants make a single hook sufficient: only a human approval can ever happen with a live sibling, so the hook lives in the status-change path alone.
 
 The audit: every line of the pasted Part B/C was checked against the code this session. B1 documents: exact per claim type. B2 flags: EARLY_CLAIM < 15 days strict, LATE_INTIMATION > 7 days by date, DUPLICATE_SUSPECTED live claim within 3 days either side (day 3 inclusive), TOTAL_LOSS_CANDIDATE not-theft and gross > 75% of IDV, HIGH_VALUE > ₹1,00,000 strict, ZERO_DEP_EXHAUSTED zero-dep with 2 approved claims in the policy year, NCB_ADVISORY set by R6. B3: R1–R8 in order, first match wins, every condition as written. B4: every template with the exact payloads; REJECT_RECOMMENDED silent, human confirm unlocks the message. B5: S1 ≥ 72h with fewer than 3 reminders, S2 3 reminders and ≥ 15 days, S3 > 48h in review. Part C: all three endpoints, exact shapes, IST without suffix. Four logged deviations, all conservative: WITHDRAWN joins the flag's dead set (#7), R1/R2 return an empty missing list because the ladder never reaches B1 (#41), S3 repeats each run (#20), and S1's clock runs from the later of last reminder and status change (#43). 105/105 tests, 7/7 scorer, all three apps build clean.
+
+12. PLEASE  add the upload docs or images thing in http://localhost:3000/track/ customer track both file a new claim and  when the custoemr tries to track a claim where the bttn ive already sent can be replaced with send the files and then avaiting confirmation from the ops dashboard as he verifies the images also make this persistent like storing in the database 
+
+**reply**
+The smoke server is stopped and cleanup is done. Everything is built, tested, and verified end-to-end. Here's the summary:
+
+## What you got
+
+### 📤 Upload in "file a new claim" (`/file`)
+`frontend/customer/src/pages/FileClaim.tsx` — In step 4 "Documents & estimate", ticking a document now reveals a **📷 Attach photo / file** control (images or PDF, up to 5 MB × 4 files). Files are uploaded right after the claim is filed; if an upload fails, the claim is still safe and the success screen tells you to send them from the tracking page.
+
+### 🔄 "I've sent this" → "Send files" (`/track/:claimId`)
+`frontend/customer/src/pages/TrackDetail.tsx` — The old button is replaced by:
+1. **Choose photo / file → Send files** — customer uploads the actual document
+2. **"⟳ Awaiting confirmation from our team"** badge — pulses while ops hasn't verified
+3. **"Confirmed ✓" / "Rejected"** chips per file — a rejection prompts the customer to re-send
+
+### 🖥️ Ops dashboard verification (`:3001`)
+`frontend/ops/src/pages/ClaimDetailPage.tsx` — New **"Uploaded files"** card with inline image previews, a **"N to verify"** badge, and per-file **✓ Confirm / ✕ Reject** buttons. Confirming marks the doc as received and re-runs the triage engine automatically; rejecting notifies the customer to re-send.
+
+### 💾 Persistence (in the database)
+- New `claim_document_files` table in `backend/data/claims.db` — the file bytes are stored as **BLOBs inside the SQLite file itself**, so uploads survive restarts and travel with the DB
+- Everything is audited: `DOCS_UPLOADED`, `FILE_VERIFIED`, `FILE_REJECTED` events + a `DOCS_REJECTED` customer notification
+- New endpoints: `POST .../documents/files` (multipart upload), `GET .../files/:id` (serves bytes), `POST .../files/:id/verify` (ops decision)
+
+## Verified
+- ✅ Backend compiles, **all 112 existing tests pass** (no contract changes)
+- ✅ Both frontends typecheck
+- ✅ Live E2E test: filed claim → uploaded PNG/PDF → served bytes back → ops confirm moved doc to received + re-triaged → reject asked customer to re-send → second confirm moved claim out of `DOCS_PENDING` → files confirmed inside the DB as BLOBs → bad doc-type/mime correctly rejected
+
+Your running dev servers will have hot-reloaded everything (the DB table is created automatically). Try it: file a claim at `localhost:3000/file` leaving a doc unchecked, then send its files from the tracking page, and confirm them at `localhost:3001`.
+
+
+13. also now make the repair estimate widget enabled only if the customer is attaching garage repair estimate...
+
+also the images should be visible to the csutomers also like which image they uploaded and also should be visible to the ops dashboard at http://localhost:3001/claims/CL-0120 with manual review thing on 
+
+**reply**
+All three changes are done and verified. Here's the summary:
+
+1. Repair-estimate widget gating (FileClaim.tsx)
+The Repair estimate line-item widget now only appears when "Garage repair estimate" is ticked in the documents list:
+
+Tick it → widget appears, and the attached file control sits right next to it
+Untick it → widget disappears and any entered estimate lines are cleared (they can't be submitted without the document)
+A hint banner explains: tick it to enter lines, or leave it to the garage/claims officer
+The submitted payload now sends estimate: [] when the doc isn't ticked, and the review step reflects all of this
+2. Customers see their uploaded images (TrackDetail.tsx)
+New FileThumb gallery component — every uploaded file renders as a real image thumbnail (actual <img> for photos, a 📄 PDF tile otherwise) with its verification chip (In review / Confirmed ✓ / Rejected) and filename. Clicking opens the full-size image. It appears in three places:
+
+Inside the "Still needed from you" card (per document)
+A "Files you sent so far" strip in the new under-review card
+The "Files you sent" section in claim details
+3. Manual-review claims (like CL-0120) can receive files
+I checked your live DB: CL-0120 is in MANUAL_REVIEW with zero uploaded files — it was filed with all docs ticked but no attachments, and until now there was no way to add files once a claim left DOCS_PENDING. Added an "Add photos or documents" card on the customer's tracking page for MANUAL_REVIEW / SENIOR_REVIEW claims: pick which document, attach, send — files go straight to the ops dashboard. Ops confirming them is audited (FILE_VERIFIED) but never changes the status on its own — review stays with the officer.
+
+Verified
+✅ Customer + ops frontends compile; backend untouched this round
+✅ Live E2E: filed a MANUAL_REVIEW claim → uploaded a photo (landed PENDING) → fetched the image bytes back → ops confirmed → file CONFIRMED, claim correctly stayed in MANUAL_REVIEW
+To see CL-0120's images on ops: open localhost:3000/track/CL-0120, use the new "Add photos or documents" card to send a couple of photos, then reload localhost:3001/claims/CL-0120 — the "Uploaded files" card will show the previews with ✓ Confirm / ✕ Reject buttons.

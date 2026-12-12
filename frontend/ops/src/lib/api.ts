@@ -55,6 +55,58 @@ export interface ClaimNotification {
   created_at: string
 }
 
+/** One uploaded document/image file, stored in the claims DB. PENDING until a
+ *  human here confirms or rejects it. */
+export interface ClaimFile {
+  id: number
+  claim_id: string
+  doc_type: string
+  file_name: string
+  mime_type: string
+  size_bytes: number
+  status: 'PENDING' | 'CONFIRMED' | 'REJECTED'
+  uploaded_at: string
+  verified_at: string | null
+  verified_by: string | null
+  url: string
+}
+
+export interface GarageAssessment {
+  id: number
+  outcome: 'ESTIMATE_PROVIDED' | 'NEEDS_MORE_INFO'
+  photo_assessment: 'MATCHES_DAMAGE' | 'NEEDS_MORE_PHOTOS' | 'NO_PHOTOS'
+  note: string
+  submitted_at: string
+  estimate: { item: string; part_type: string; amount_inr: number }[]
+}
+
+export interface GarageReview {
+  id: number
+  claim_id: string
+  garage_id: string
+  garage_name: string
+  garage_city: string
+  status: 'PENDING' | 'ESTIMATE_SUBMITTED' | 'MORE_INFO_REQUESTED'
+  sent_at: string
+  updated_at: string
+  assessments: GarageAssessment[]
+}
+
+/** An updated repair estimate (from the garage) offered to the customer, who
+ *  chooses to go ahead or fall back to what they filed. */
+export interface EstimateOffer {
+  id: number
+  claim_id: string
+  assessment_id: number | null
+  lines: { item: string; part_type: string; amount_inr: number }[]
+  customer_total_inr: number
+  proposed_total_inr: number
+  proposed_payable_inr: number
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED'
+  created_at: string
+  decided_at: string | null
+}
+
 export interface ClaimDetail extends ClaimQueueItem {
   description: string
   declarations: { driver_had_valid_licence: boolean; alcohol_involved: boolean; commercial_use: boolean; cause: string }
@@ -63,6 +115,9 @@ export interface ClaimDetail extends ClaimQueueItem {
   policy: Policy | null
   garage: Garage & { city: string }
   documents: string[]
+  files: ClaimFile[]
+  garage_review: GarageReview | null
+  estimate_offer: EstimateOffer | null
   estimate: { id: number; item: string; part_type: string; amount_inr: number }[]
   events: ClaimEvent[]
   notifications: ClaimNotification[]
@@ -118,8 +173,31 @@ export const api = {
     request<ClaimDetail>(`/claims/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify({ status, note }) }),
   addNote: (id: string, note: string) =>
     request<ClaimDetail>(`/claims/${encodeURIComponent(id)}/notes`, { method: 'POST', body: JSON.stringify({ note }) }),
+  /** Ops verification of a customer-uploaded file. Confirming marks its document
+   *  as received and re-runs triage; rejecting asks the customer to re-send. */
+  verifyFile: (id: string, fileId: number, decision: 'CONFIRMED' | 'REJECTED') =>
+    request<ClaimDetail>(`/claims/${encodeURIComponent(id)}/documents/files/${fileId}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+  dispatchGarageReview: (id: string) =>
+    request<{ review: GarageReview }>(`/claims/${encodeURIComponent(id)}/garage-review`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  /** Offers the garage's assessed estimate to the customer for a decision. */
+  sendEstimateOffer: (id: string, assessmentId: number) =>
+    request<ClaimDetail>(`/claims/${encodeURIComponent(id)}/estimate-offer`, {
+      method: 'POST',
+      body: JSON.stringify({ assessment_id: assessmentId }),
+    }),
   resetDemoData: () => request<{ ok: boolean }>('/admin/reset', { method: 'POST' }),
   /** Runs the B5 SLA job (S1 reminders, S2 auto-close, S3 breach alerts) as of right now. */
   runSla: () =>
     request<{ actions: { claim_id: string; action: string }[] }>('/admin/run-sla', { method: 'POST', body: JSON.stringify({}) }),
+}
+
+/** Direct URL to an uploaded file's bytes — the <img src> for previews. */
+export function fileUrl(claimId: string, fileId: number): string {
+  return `${API_BASE}/api/claims/${encodeURIComponent(claimId)}/documents/files/${fileId}`
 }

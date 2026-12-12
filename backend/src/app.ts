@@ -4,6 +4,7 @@ import { adminRouter } from './routes/admin.js'
 import { agentRouter } from './routes/agent.js'
 import { claimsRouter } from './routes/claims.js'
 import { directoryRouter } from './routes/directory.js'
+import { garageRouter } from './routes/garage.js'
 import { seedIfEmpty } from './seed.js'
 
 const app = express()
@@ -16,6 +17,7 @@ app.use('/api', adminRouter)
 app.use('/api', agentRouter)
 app.use('/api', claimsRouter)
 app.use('/api', directoryRouter)
+app.use('/api', garageRouter)
 
 const healthSchema = z.object({
   status: z.enum(['healthy', 'degraded']),

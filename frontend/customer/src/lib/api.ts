@@ -99,6 +99,36 @@ export interface ClaimNotification {
   created_at: string
 }
 
+/** One uploaded document/image file. Bytes are fetched from `url`. */
+export interface ClaimFile {
+  id: number
+  claim_id: string
+  doc_type: string
+  file_name: string
+  mime_type: string
+  size_bytes: number
+  status: 'PENDING' | 'CONFIRMED' | 'REJECTED'
+  uploaded_at: string
+  verified_at: string | null
+  verified_by: string | null
+  url: string
+}
+
+/** An updated repair estimate (usually from the garage's assessment) offered to
+ *  the customer, who chooses to go ahead or fall back to what they filed. */
+export interface EstimateOffer {
+  id: number
+  claim_id: string
+  assessment_id: number | null
+  lines: { item: string; part_type: string; amount_inr: number }[]
+  customer_total_inr: number
+  proposed_total_inr: number
+  proposed_payable_inr: number
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED'
+  created_at: string
+  decided_at: string | null
+}
+
 export interface ClaimDetail extends ClaimQueueItem {
   description: string
   reported_at: string
@@ -108,6 +138,8 @@ export interface ClaimDetail extends ClaimQueueItem {
   policy: Policy | null
   garage: { garage_id: string; name: string; city: string; network: boolean }
   documents: string[]
+  files: ClaimFile[]
+  estimate_offer: EstimateOffer | null
   estimate: { id: number; item: string; part_type: string; amount_inr: number }[]
   flags: string[]
   events: ClaimEvent[]
@@ -181,6 +213,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
+/** Multipart variant of request(): the browser must set the Content-Type
+ *  (with the form boundary), so no header is sent here. */
+async function requestForm<T>(path: string, form: FormData): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}/api${path}`, { method: 'POST', body: form })
+  } catch {
+    throw new ApiError(0, 'NETWORK', 'Cannot reach ClaimDesk right now. Check your connection and try again.')
+  }
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = (body as { error?: { code?: string; message?: string } }).error
+    throw new ApiError(res.status, err?.code ?? 'UNKNOWN', err?.message ?? 'The upload failed. Please try again.')
+  }
+  return body as T
+}
+
+export interface UploadFilesResponse {
+  files: ClaimFile[]
+  claim: ClaimDetail
+}
+
 export const api = {
   lookupPolicy: (policyNo: string, regNo: string) =>
     request<Policy>(`/policies/lookup?policy_no=${encodeURIComponent(policyNo)}&reg_no=${encodeURIComponent(regNo)}`),
@@ -195,6 +249,24 @@ export const api = {
    *  The server records it and re-runs triage on the same facts. */
   submitDocuments: (claimId: string, documents: string[]) =>
     request<ClaimDetail>(`/claims/${encodeURIComponent(claimId)}/documents`, { method: 'POST', body: JSON.stringify({ documents }) }),
+  /** Send the actual files (photos / PDFs) for one document type. Files land as
+   *  PENDING — the ops team confirms them on their dashboard before the claim
+   *  moves forward. The response carries the refreshed claim. */
+  uploadClaimFiles: (claimId: string, docType: string, files: File[]) => {
+    const form = new FormData()
+    form.set('doc_type', docType)
+    for (const file of files) form.append('files', file)
+    return requestForm<UploadFilesResponse>(`/claims/${encodeURIComponent(claimId)}/documents/files`, form)
+  },
+  /** The customer's answer to an updated-estimate offer: go ahead (the claim's
+   *  estimate and payable are replaced) or fall back (nothing changes). */
+  decideEstimateOffer: (claimId: string, decision: 'ACCEPTED' | 'DECLINED') =>
+    request<ClaimDetail>(`/claims/${encodeURIComponent(claimId)}/estimate-offer/decision`, { method: 'POST', body: JSON.stringify({ decision }) }),
+}
+
+/** Direct URL to an uploaded file's bytes — usable as an <img src> or a link. */
+export function claimFileUrl(claimId: string, fileId: number): string {
+  return `${API_BASE}/api/claims/${encodeURIComponent(claimId)}/documents/files/${fileId}`
 }
 
 /** Claims this customer filed on this device, newest first (no login in this build). */

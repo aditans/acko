@@ -22,11 +22,13 @@ export function Card({ children, className = '' }: { children: ReactNode; classN
   return <div className={`rounded-2xl border border-slate-200 bg-white p-5 shadow-sm ${className}`}>{children}</div>
 }
 
-export function Banner({ tone, children }: { tone: 'error' | 'info'; children: ReactNode }) {
+export function Banner({ tone, children }: { tone: 'error' | 'info' | 'warn'; children: ReactNode }) {
   const classes =
     tone === 'error'
       ? 'border-rose-200 bg-rose-50 text-rose-800'
-      : 'border-sky-200 bg-sky-50 text-sky-800'
+      : tone === 'warn'
+        ? 'border-amber-200 bg-amber-50 text-amber-800'
+        : 'border-sky-200 bg-sky-50 text-sky-800'
   return <div className={`rounded-xl border px-4 py-3 text-sm ${classes}`}>{children}</div>
 }
 

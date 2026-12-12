@@ -54,6 +54,38 @@ export const documentsSubmitSchema = z.object({
   documents: z.array(z.enum(KIT_DOCUMENT_TYPES)).min(1).max(KIT_DOCUMENT_TYPES.length),
 })
 
+/** File uploads: multipart bodies are parsed by multer; this validates the doc the
+ *  files belong to (the route further restricts it to the claim's required docs). */
+export const fileUploadMetaSchema = z.object({
+  doc_type: z.enum(KIT_DOCUMENT_TYPES),
+})
+
+/** Ops verification of one uploaded file. */
+export const fileVerifySchema = z.object({
+  decision: z.enum(['CONFIRMED', 'REJECTED']),
+})
+
+export const garageAssessmentSchema = z.object({
+  garage_id: z.string().min(1),
+  outcome: z.enum(['ESTIMATE_PROVIDED', 'NEEDS_MORE_INFO']),
+  photo_assessment: z.enum(['MATCHES_DAMAGE', 'NEEDS_MORE_PHOTOS', 'NO_PHOTOS']),
+  note: z.string().trim().min(1).max(2000),
+  estimate: z.array(estimateLineSchema).max(100).default([]),
+}).refine((value) => value.outcome !== 'ESTIMATE_PROVIDED' || value.estimate.length > 0, {
+  message: 'Provide at least one estimate line when submitting an assessment',
+  path: ['estimate'],
+})
+
+/** Ops offers the garage's updated repair estimate to the customer. */
+export const estimateOfferSchema = z.object({
+  assessment_id: z.number().int().positive(),
+})
+
+/** The customer's answer to an updated-estimate offer. */
+export const estimateDecisionSchema = z.object({
+  decision: z.enum(['ACCEPTED', 'DECLINED']),
+})
+
 /** Judged contract body. `now` is optional for the ops Run-SLA button (server stamps IST);
  *  the judges' script always sends it, so the contract stays exact. */
 export const runSlaSchema = z.object({

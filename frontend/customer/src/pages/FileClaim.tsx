@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api, ApiError, rememberClaim, type FileClaimResponse, type Garage, type Policy } from '../lib/api'
 import { CLAIM_TYPE_META, DOC_LABELS, PART_TYPES, REQUIRED_DOCS } from '../lib/claimMeta'
 import { formatINR, todayIst } from '../lib/format'
 import { Banner, Card, Field, inputClasses } from '../components/ui'
+import { PickedFilePreview } from '../components/PickedFilePreview'
 
 const STEPS = ['Policy', 'Incident', 'Garage', 'Documents & estimate', 'Review']
 
@@ -28,12 +29,16 @@ export function FileClaim() {
 
   // Step 4 — documents + estimate
   const [docs, setDocs] = useState<Set<string>>(new Set())
+  const [docFiles, setDocFiles] = useState<Record<string, File[]>>({})
   const [lines, setLines] = useState<{ item: string; part_type: string; amount_inr: string }[]>([])
 
   // Submit
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<FileClaimResponse | null>(null)
+  const [uploadFailedDocs, setUploadFailedDocs] = useState<string[]>([])
+  /** Hidden file inputs, keyed by the document they belong to — the 📷 buttons click these. */
+  const fileInputs = useRef<Record<string, HTMLInputElement | null>>({})
 
   useEffect(() => {
     if (step === 2 && garages.length === 0) {
@@ -66,10 +71,30 @@ export function FileClaim() {
   function toggleDoc(doc: string) {
     setDocs((prev) => {
       const next = new Set(prev)
-      if (next.has(doc)) next.delete(doc)
-      else next.add(doc)
+      if (next.has(doc)) {
+        next.delete(doc)
+        // Unticking the repair estimate also drops any estimate lines — the widget
+        // (and its data) only exist while the customer is attaching that document.
+        if (doc === 'REPAIR_ESTIMATE') setLines([])
+      } else {
+        next.add(doc)
+      }
       return next
     })
+    if (docs.has(doc)) setDocFiles((prev) => ({ ...prev, [doc]: [] }))
+  }
+
+  function addDocFiles(doc: string, chosen: FileList | null) {
+    if (!chosen?.length) return
+    // Copy the FileList NOW: it is a live view of the input, and the caller clears
+    // the input right after this call — reading it inside the state updater would
+    // see an already-emptied list and silently drop every chosen file.
+    const incoming = Array.from(chosen)
+    setDocFiles((prev) => ({ ...prev, [doc]: [...(prev[doc] ?? []), ...incoming].slice(0, 4) }))
+  }
+
+  function removeDocFile(doc: string, index: number) {
+    setDocFiles((prev) => ({ ...prev, [doc]: (prev[doc] ?? []).filter((_, i) => i !== index) }))
   }
 
   async function submit() {
@@ -91,9 +116,23 @@ export function FileClaim() {
         documents_submitted: [...docs],
         estimate: isTheft
           ? [{ item: 'Vehicle (theft)', part_type: 'total', amount_inr: policy!.idv_inr }]
-          : lines.map((l) => ({ item: l.item.trim(), part_type: l.part_type, amount_inr: Number(l.amount_inr) })),
+          : docs.has('REPAIR_ESTIMATE')
+            ? lines.map((l) => ({ item: l.item.trim(), part_type: l.part_type, amount_inr: Number(l.amount_inr) }))
+            : [],
       })
       rememberClaim(res.claim_id)
+      // The claim is filed — now push the attached files up. A failed upload never
+      // loses the claim: the customer can send the files from the tracking page.
+      const failed: string[] = []
+      for (const [doc, files] of Object.entries(docFiles)) {
+        if (!files.length) continue
+        try {
+          await api.uploadClaimFiles(res.claim_id, doc, files)
+        } catch {
+          failed.push(DOC_LABELS[doc] ?? doc)
+        }
+      }
+      setUploadFailedDocs(failed)
       setResult(res)
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not file the claim. Please try again.')
@@ -103,7 +142,7 @@ export function FileClaim() {
   }
 
   if (result) {
-    return <FiledSuccess result={result} onTrack={() => navigate(`/track/${result.claim_id}`)} />
+    return <FiledSuccess result={result} uploadFailedDocs={uploadFailedDocs} onTrack={() => navigate(`/track/${result.claim_id}`)} />
   }
 
   return (
@@ -226,22 +265,65 @@ export function FileClaim() {
           <Card>
             <h2 className="text-lg font-bold text-slate-900">Which documents do you have now?</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Tick what you can share today. Anything missing can be added later — your claim will just wait for it.
+              Tick what you can share today — and attach a photo or PDF if you have it in hand. Anything missing can be sent later
+              from the tracking page.
             </p>
             <div className="mt-4 space-y-2">
               {requiredDocs.map((doc) => (
-                <label key={doc} className="flex items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 text-sm text-slate-800">
-                  <input type="checkbox" className="h-4 w-4 rounded border-slate-300" checked={docs.has(doc)} onChange={() => toggleDoc(doc)} />
-                  {DOC_LABELS[doc] ?? doc}
-                </label>
+                <div key={doc} className="rounded-xl border border-slate-200 px-4 py-3">
+                  <label className="flex items-center gap-3 text-sm text-slate-800">
+                    <input type="checkbox" className="h-4 w-4 rounded border-slate-300" checked={docs.has(doc)} onChange={() => toggleDoc(doc)} />
+                    {DOC_LABELS[doc] ?? doc}
+                  </label>
+                  {docs.has(doc) && doc === 'REPAIR_ESTIMATE' && (
+                    <p className="mt-2 ml-7 text-[11px] text-slate-500">
+                      Enter the amounts line by line below — no photo needed here. Our partner garage checks the actual value on the
+                      car and the claims officer confirms the final amount.
+                    </p>
+                  )}
+                  {docs.has(doc) && doc !== 'REPAIR_ESTIMATE' && (
+                    <div className="mt-2 ml-7">
+                      <input
+                        ref={(el) => {
+                          fileInputs.current[doc] = el
+                        }}
+                        type="file"
+                        multiple
+                        accept="image/*,application/pdf"
+                        className="hidden"
+                        onChange={(e) => {
+                          addDocFiles(doc, e.target.files)
+                          e.target.value = ''
+                        }}
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => fileInputs.current[doc]?.click()}
+                          className="cursor-pointer rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-sky-400 hover:text-sky-700"
+                        >
+                          📷 Attach photo / file
+                        </button>
+                        <p className="text-[11px] text-slate-400">Images or PDF, up to 5 MB each · up to 4 files. Our team verifies every upload.</p>
+                      </div>
+                      {(docFiles[doc] ?? []).length > 0 && (
+                        <ul className="mt-2 flex flex-wrap gap-2">
+                          {(docFiles[doc] ?? []).map((file, index) => (
+                            <PickedFilePreview key={`${file.name}-${index}`} file={file} onRemove={() => removeDocFile(doc, index)} />
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
           </Card>
 
-          {!isTheft && (
+          {!isTheft && docs.has('REPAIR_ESTIMATE') && (
             <Card>
               <h2 className="text-lg font-bold text-slate-900">Repair estimate</h2>
-              <p className="mt-1 text-sm text-slate-500">From the garage, if you have it. Your claims officer can add these later.</p>
+              <p className="mt-1 text-sm text-slate-500">The amounts from your garage&apos;s estimate, line by line. Our partner garage verifies the actual value and the claims officer confirms the final amount.</p>
               <div className="mt-4 space-y-3">
                 {lines.map((line, index) => (
                   <div key={index} className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-[1fr_130px_110px_36px]">
@@ -293,6 +375,13 @@ export function FileClaim() {
             </Card>
           )}
 
+          {!isTheft && !docs.has('REPAIR_ESTIMATE') && (
+            <Banner tone="info">
+              Tick “Garage repair estimate” above to enter estimate lines — or leave it to your garage, and the claims officer adds
+              them during the review.
+            </Banner>
+          )}
+
           {isTheft && (
             <Banner tone="info">
               For theft, your payout is based on the car&apos;s insured value (IDV: {formatINR(policy?.idv_inr)}) minus the deductible —
@@ -317,8 +406,23 @@ export function FileClaim() {
               <Row label="Garage" value={garages.find((g) => g.garage_id === garageId)?.name ?? garageId} />
               <Row label="Documents you have" value={docs.size > 0 ? [...docs].map((d) => DOC_LABELS[d] ?? d).join(', ') : 'None yet'} />
               <Row
+                label="Files attached"
+                value={
+                  Object.entries(docFiles).filter(([, files]) => files.length > 0).map(([doc, files]) => `${DOC_LABELS[doc] ?? doc} (${files.length})`).join(', ') ||
+                  'None — can be added later'
+                }
+              />
+              <Row
                 label="Repair estimate"
-                value={isTheft ? `Vehicle (theft) — ${formatINR(policy.idv_inr)}` : lines.length > 0 ? `${lines.length} line(s), ${formatINR(estimateTotal)}` : 'To be added by the garage'}
+                value={
+                  isTheft
+                    ? `Vehicle (theft) — ${formatINR(policy.idv_inr)}`
+                    : docs.has('REPAIR_ESTIMATE')
+                      ? lines.length > 0
+                        ? `${lines.length} line(s), ${formatINR(estimateTotal)}`
+                        : 'No lines added yet'
+                      : 'Not attached — the claims officer can add it'
+                }
               />
             </dl>
             <div className="mt-4">
@@ -327,7 +431,7 @@ export function FileClaim() {
                 disabled={submitting}
                 onClick={submit}
               >
-                {submitting ? 'Filing your claim…' : 'File my claim'}
+                {submitting ? 'Filing and uploading…' : 'File my claim'}
               </button>
             </div>
           </Card>
@@ -340,7 +444,7 @@ export function FileClaim() {
   )
 }
 
-function FiledSuccess({ result, onTrack }: { result: FileClaimResponse; onTrack: () => void }) {
+function FiledSuccess({ result, uploadFailedDocs, onTrack }: { result: FileClaimResponse; uploadFailedDocs: string[]; onTrack: () => void }) {
   return (
     <div className="mx-auto max-w-xl">
       <Card className="border-emerald-200 text-center">
@@ -348,8 +452,17 @@ function FiledSuccess({ result, onTrack }: { result: FileClaimResponse; onTrack:
         <h2 className="mt-4 text-xl font-bold text-slate-900">Your claim is filed</h2>
         <p className="mt-1 text-sm text-slate-500">Keep this claim number — it is your reference for everything.</p>
         <p className="mt-4 rounded-xl bg-slate-50 py-3 font-mono text-2xl font-bold tracking-wider text-slate-900">{result.claim_id}</p>
+        {uploadFailedDocs.length > 0 && (
+          <div className="mt-4 text-left">
+            <Banner tone="warn">
+              Some files could not be uploaded ({uploadFailedDocs.join(', ')}). Your claim is safe — send them from the tracking page
+              instead.
+            </Banner>
+          </div>
+        )}
         <div className="mt-5 space-y-2 text-left text-sm text-slate-600">
           <p>• A claims officer will review it — you will see every update on the tracking page.</p>
+          <p>• Attached files go to our team for verification — track their status on your claim page.</p>
           <p>• We sent you an acknowledgement (it is in the notification list on your claim page).</p>
         </div>
         <div className="mt-6 grid gap-2 sm:grid-cols-2">

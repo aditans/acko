@@ -1,21 +1,74 @@
-import { Router } from 'express'
-import { ncbDecisionSchema, newClaimSchema, noteSchema, statusUpdateSchema, documentsSubmitSchema } from '../schemas.js'
+import express, { Router, type NextFunction, type Request, type Response } from 'express'
+import multer from 'multer'
+import { estimateDecisionSchema, estimateOfferSchema, fileUploadMetaSchema, fileVerifySchema, ncbDecisionSchema, newClaimSchema, noteSchema, statusUpdateSchema, documentsSubmitSchema } from '../schemas.js'
 import {
+  MAX_FILE_BYTES,
+  MAX_FILES_PER_UPLOAD,
+  addClaimFiles,
   addCustomerDocuments,
   addNote,
   applyNcbDecision,
   changeStatus,
+  createEstimateOffer,
+  decideEstimateOffer,
   fileNewClaim,
   filingResponse,
   getClaimDetail,
+  getClaimFileBlob,
   getNotificationFeed,
   listClaims,
   queueSummary,
+  verifyClaimFile,
+  type UploadedFileInput,
 } from '../repo.js'
 import { nowIst } from '../util/time.js'
 import type { NewClaim } from '../types.js'
 
 export const claimsRouter = Router()
+
+// --- Document file uploads (images / PDFs), stored in the claims DB -----------
+
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/heic',
+  'image/heif',
+  'application/pdf',
+])
+
+const fileUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_FILE_BYTES, files: MAX_FILES_PER_UPLOAD },
+  fileFilter: (_request, file, callback) => {
+    if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
+      callback(new Error(`Unsupported file type (${file.mimetype}). Send an image (JPG, PNG, WebP, GIF, HEIC) or a PDF.`))
+      return
+    }
+    callback(null, true)
+  },
+})
+
+/** Runs multer and turns its errors into the API's {"error":{code,message}} shape
+ *  instead of the generic 500 handler. */
+function uploadFilesMiddleware(request: Request, response: Response, next: NextFunction): void {
+  fileUpload.array('files', MAX_FILES_PER_UPLOAD)(request, response, (error) => {
+    if (error instanceof multer.MulterError) {
+      if (error.code === 'LIMIT_FILE_SIZE') {
+        response.status(413).json({ error: { code: 'FILE_TOO_LARGE', message: `Each file must be ${MAX_FILE_BYTES / (1024 * 1024)} MB or smaller.` } })
+        return
+      }
+      response.status(400).json({ error: { code: 'INVALID_UPLOAD', message: error.message } })
+      return
+    }
+    if (error) {
+      response.status(400).json({ error: { code: 'UNSUPPORTED_FILE_TYPE', message: error.message } })
+      return
+    }
+    next()
+  })
+}
 
 /**
  * Judged contract endpoint. Files a claim through the product's one shared
@@ -157,6 +210,117 @@ claimsRouter.post('/claims/:claimId/documents', (request, response) => {
     response.status(result.code === 'CLAIM_NOT_FOUND' ? 404 : 409).json({
       error: { code: result.code, message: messages[result.code] },
     })
+    return
+  }
+  response.json(result.detail)
+})
+
+/** The customer sends the actual files (photos / scans / PDFs) for a required
+ *  document. Files are stored in the database and stay PENDING until a human on
+ *  the ops dashboard confirms them — only then does the document count as
+ *  provided and the engine re-run. Multipart/form-data: `doc_type` + `files`. */
+claimsRouter.post('/claims/:claimId/documents/files', uploadFilesMiddleware, (request, response) => {
+  const claimId = request.params.claimId
+  const parsed = fileUploadMetaSchema.safeParse({ doc_type: (request.body as { doc_type?: unknown }).doc_type })
+  if (!parsed.success) {
+    response.status(400).json({
+      error: { code: 'INVALID_UPLOAD', message: 'Multipart body must include doc_type (a kit document type) and files', details: parsed.error.issues },
+    })
+    return
+  }
+  const multerFiles = request.files
+  const files: UploadedFileInput[] = (Array.isArray(multerFiles) ? multerFiles : []).map((f) => ({
+    file_name: f.originalname,
+    mime_type: f.mimetype,
+    data: f.buffer,
+  }))
+  const result = addClaimFiles(claimId, parsed.data.doc_type, files, nowIst())
+  if (!result.ok) {
+    const status = result.code === 'CLAIM_NOT_FOUND' ? 404 : 400
+    response.status(status).json({ error: { code: result.code, message: result.message } })
+    return
+  }
+  response.status(201).json({ files: result.files, claim: result.detail })
+})
+
+/** Serves one uploaded file's bytes — the <img src> behind the customer's
+ *  previews and the ops dashboard's verification view. */
+claimsRouter.get('/claims/:claimId/documents/files/:fileId', (request, response) => {
+  const fileId = Number(request.params.fileId)
+  if (!Number.isInteger(fileId) || fileId <= 0) {
+    response.status(400).json({ error: { code: 'INVALID_FILE_ID', message: 'fileId must be a positive integer' } })
+    return
+  }
+  const blob = getClaimFileBlob(request.params.claimId, fileId)
+  if (!blob) {
+    response.status(404).json({ error: { code: 'FILE_NOT_FOUND', message: `No file #${request.params.fileId} on claim ${request.params.claimId}` } })
+    return
+  }
+  response.setHeader('Content-Type', blob.mime_type)
+  response.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(blob.file_name)}"`)
+  response.setHeader('Cache-Control', 'private, max-age=300')
+  response.send(blob.data)
+})
+
+/** Ops verification of an uploaded file — the human step the customer's
+ *  "awaiting confirmation" state waits on. Confirming a file on a DOCS_PENDING
+ *  claim records the document and re-runs triage; rejecting asks the customer
+ *  to re-send. Returns the refreshed claim detail. */
+claimsRouter.post('/claims/:claimId/documents/files/:fileId/verify', (request, response) => {
+  const parsed = fileVerifySchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: { code: 'INVALID_VERIFICATION', message: 'Body must be { decision: "CONFIRMED" | "REJECTED" }', details: parsed.error.issues },
+    })
+    return
+  }
+  const fileId = Number(request.params.fileId)
+  if (!Number.isInteger(fileId) || fileId <= 0) {
+    response.status(400).json({ error: { code: 'INVALID_FILE_ID', message: 'fileId must be a positive integer' } })
+    return
+  }
+  const result = verifyClaimFile(request.params.claimId, fileId, parsed.data.decision, nowIst())
+  if (!result.ok) {
+    response.status(404).json({ error: { code: result.code, message: result.message } })
+    return
+  }
+  response.json(result.detail)
+})
+
+/** Ops turns a garage assessment into a customer-facing updated-estimate offer.
+ *  The payable amount is recalculated by the engine on the garage's lines; the
+ *  claim itself changes only if the customer goes ahead. */
+claimsRouter.post('/claims/:claimId/estimate-offer', (request, response) => {
+  const parsed = estimateOfferSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: { code: 'INVALID_ESTIMATE_OFFER', message: 'Body must be { assessment_id }', details: parsed.error.issues },
+    })
+    return
+  }
+  const result = createEstimateOffer(request.params.claimId, parsed.data.assessment_id, nowIst())
+  if (!result.ok) {
+    const status = result.code === 'CLAIM_NOT_FOUND' ? 404 : 409
+    response.status(status).json({ error: { code: result.code, message: result.message } })
+    return
+  }
+  response.status(201).json(result.detail)
+})
+
+/** The customer's answer to an updated-estimate offer: go ahead (the claim's
+ *  estimate and payable are replaced) or fall back (nothing changes). */
+claimsRouter.post('/claims/:claimId/estimate-offer/decision', (request, response) => {
+  const parsed = estimateDecisionSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: { code: 'INVALID_ESTIMATE_DECISION', message: 'Body must be { decision: "ACCEPTED" | "DECLINED" }', details: parsed.error.issues },
+    })
+    return
+  }
+  const result = decideEstimateOffer(request.params.claimId, parsed.data.decision, nowIst())
+  if (!result.ok) {
+    const status = result.code === 'CLAIM_NOT_FOUND' ? 404 : 409
+    response.status(status).json({ error: { code: result.code, message: result.message } })
     return
   }
   response.json(result.detail)
