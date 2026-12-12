@@ -8,6 +8,7 @@ import {
   createClaim,
   getClaimDetail,
   getGarageForEngine,
+  getNotificationFeed,
   getPolicyForEngine,
   getPriorClaimsOnPolicy,
   listClaims,
@@ -108,6 +109,12 @@ claimsRouter.get('/claims', (request, response) => {
     limit: q.limit ? Number(q.limit) : undefined,
   })
   response.json({ claims })
+})
+
+/** The desk-wide B4 outbox feed — every notification, newest first, holder + claim
+ *  status joined in. Read-only; powers the automation console (:3002). */
+claimsRouter.get('/notifications', (_request, response) => {
+  response.json({ notifications: getNotificationFeed() })
 })
 
 claimsRouter.get('/claims/:claimId', (request, response) => {

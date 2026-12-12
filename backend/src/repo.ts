@@ -289,6 +289,34 @@ export function getClaimDetail(claimId: string): unknown | null {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The B4 outbox, desk-wide: the feed the automation console renders.
+// ---------------------------------------------------------------------------
+
+/** Every notification in the outbox, newest first, joined with the holder name
+ *  and the claim's current status for display. Read-only; LIMIT 200 is plenty
+ *  for a demo book (13 seed claims + whatever gets filed). */
+export function getNotificationFeed(): {
+  id: number
+  claim_id: string
+  to_role: string
+  template: string
+  payload: string
+  created_at: string
+  holder_first_name: string
+  claim_status: string
+}[] {
+  return db.prepare(`
+    SELECT n.id, n.claim_id, n.to_role, n.template, n.payload, n.created_at,
+           p.holder_first_name, c.status AS claim_status
+    FROM notifications n
+    JOIN claims c ON c.claim_id = n.claim_id
+    JOIN policies p ON p.policy_no = c.policy_no
+    ORDER BY n.id DESC
+    LIMIT 200
+  `).all() as never
+}
+
 export interface StatusChangeResult {
   changed: boolean
   detail: unknown

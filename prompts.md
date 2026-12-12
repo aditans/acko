@@ -423,8 +423,64 @@ Email the PO for the Level 3 go-ahead — that's the gate for Phase 7 (20%). If 
 Click through both apps and report anything off — localhost:3000 (customer) and :3001 (ops). DB is freshly reset; hit "Run SLA" in the ops header to watch the sweep fire live. I'll root-cause anything you find.
 Optional: Render deployment (plan.md §8 has the full recipe) — it needs your account login, and the laptop remains the primary judged environment either way.
 
-**update 4 — the customer "inbox" question (13:09)**
 
-The human asked whether the customer needs an inbox for ops reminders, and whether that implies a login. Answered from the rules: B4 scopes notifications to the claim ("write to an outbox"), Part C has no auth anywhere, and Level 1 is "filing and tracking a claim" — the claim number is the access key, courier-tracking style. The inbox already existed: the track page's "Updates we sent you" card renders the per-claim outbox, and S1/S2 write customer-addressed REMINDER / AUTO_CLOSED rows during run-sla — verified live (CL-0111 shows the reminder, CL-0113 the auto-close notice). Login rejected: zero judged points, synthetic seed data has no credentials, an auth wall adds click-through friction for evaluators, and it's a multi-endpoint change on freeze day. Logged as #50.
+10.read 2-Rules-and-API-Contract.pdf in context/ dont you think that the customer requires an inbox for the reminders sent by the ops??? also i think we may need to make a login for customer as inbox is taken into account now ?? i kind of need your opinion on this keeping in mind the rules and other files in context/
 
-But the check surfaced a real bug, now fixed: the card rendered ALL outbox rows, including ops-lead ones — a customer with a breached review claim (CL-0115) saw a raw "SLA_BREACH" line in their updates. The card now filters to to_role === 'customer' (the empty card hides entirely), completing decision #46, which had already filtered breach events from the customer timeline. The ops desk keeps the full outbox — its card was retitled "Customer notifications" → "Notification outbox" so the title stays truthful now that ops-lead rows appear in it. Both apps typecheck + build clean; verified against a live run-sla sweep; decision #50 logged. Committed and pushed.
+**reply**
+
+Both builds pass (their build scripts run tsc -b first), and the live check proves the exact behaviour:
+
+CL-0111 → customer card shows "Document reminder" ✓
+CL-0113 → customer card shows "Claim auto-closed notice" ✓
+CL-0115 → outbox has the ops_lead SLA_BREACH row; the customer card now shows nothing (the .some() guard hides the empty card entirely — before the fix it rendered raw "SLA_BREACH"), while the ops desk still sees it in the retitle "Notification outbox" card ✓
+Now the decision log and commit:
+
+Done and pushed (cf63720). Summary of what your question led to:
+
+Your instinct, answered from the rules
+Inbox — it already exists. The track page's "Updates we sent you" card is the customer's inbox, per-claim: B4 scopes the outbox to the claim, S1/S2 write customer-addressed REMINDER/AUTO_CLOSED rows during run-sla, and the card renders them with friendly copy. Verified live: CL-0111 shows "Document reminder", CL-0113 shows "Claim auto-closed notice".
+
+Login — no, and it's now logged as decision #50 so it's defensible in the viva: the API contract has no auth, the seed data has no credentials (we'd be inventing demo logins and telling judges what to type), the brief asks for tracking a claim — and the claim number is the access key, courier-tracking style. Zero judged points, real click-through risk.
+
+The bug your question flushed out (fixed)
+Checking the inbox surfaced a genuine leak: the customer card rendered all outbox rows, including ops-lead ones — so a customer with a breached review claim (CL-0115) saw a raw "SLA_BREACH" line in their updates. Now:
+
+Customer: card filters to to_role === 'customer'; an ops-lead-only outbox hides the card entirely
+Ops: keeps the full outbox (they're the SLA_BREACH recipient — they should see it), and the card was retitled "Customer notifications" → "Notification outbox" so it stays truthful now that ops-lead rows appear in it
+Both apps typecheck + build clean, verified against a live run-sla sweep, DB left in clean seed state.
+
+The two things only you can do (freeze 16:00, ~2h50m left)
+Email the PO for the Level 3 go-ahead — that's 20% waiting on you. If it lands before ~14:30, I build the 3B reviewer copilot.
+Click through both apps — localhost:3000 and :3001. Hit "Run SLA" in the ops header, then open a customer tracker to watch the reminders arrive in their updates card. Report anything off and I'll root-cause it.
+
+11.Notifications (write to an outbox; you don't need to send real
+messages)
+Event To Template
+Any new claim Customer ACK
+DOCS_PENDING Customer DOCS_MISSING, listing the
+missing documents
+FAST_TRACK_APPROVED Customer APPROVED, with the amount
+CUSTOMER_CONFIRMATIO
+N_PENDING
+Customer NCB_ADVISORY, with the
+payout and the NCB at stake
+REJECT_RECOMMENDED None No automatic message. A
+human must confirm a
+rejection before the customer
+is told
+Reminder or auto-close Customer REMINDER / AUTO_CLOSED
+SLA breach Ops lead SLA_BREACH
+
+then for this maybe a outbox sxreen showing all the customers and then wafter clicking each widgets of each customer we can see their notif history maybe whats your take
+
+**reply**
+
+My take, from the rules: the instinct is right — B4's outbox deserves a first-class screen — but the per-customer widgets → history shape fights the data model. "Customer" isn't an entity the rules define: B4 maps claim events to messages, the outbox is claim-scoped, and the seed holds only first names (two claims by "Rahul" may be different Rahuls). The per-customer question is also already answered twice (ops queue search by holder/policy → claim detail → outbox card; the customer's own track page). The genuinely missing view is desk-wide: "what did we send, across the whole book?" — exactly what an ops lead wants right after Run SLA. And the flat feed demos B4's sharpest line: REJECT_RECOMMENDED deliberately sends nothing until a human confirms a rejection; an ops-wide outbox makes that absence auditable.
+
+The human chose a separate screen on its own port, so it was built as the **automation console** (`frontend/console`, :3002) — a better story than a buried ops page: a dedicated Level 2 showcase where you trigger the sweep and watch the feed fill.
+
+What shipped: a flat reverse-chronological feed of every outbox row (recipient chips customer/ops-lead, template chips, each payload as one plain sentence — "Documents still needed: FIR, Both keys", "Approved — payout ₹6,750", "Reminder 2 of 3 sent"), holder/claim search (so the per-customer instinct works without inventing a grouping layer), template/recipient filters, stat chips, a Run-SLA button that refills the feed live, and per-claim links into the ops desk. Plus the REJECT_RECOMMENDED strip: which claims the customer has deliberately NOT been told about yet. Backed by one read-only `GET /api/notifications` (holder + claim status joined, newest first, LIMIT 200) + a 3-test file; seed claims carry zero outbox rows, so a fresh reset shows the empty state and Run-SLA creates the demo arc. Root scripts run all three frontends now — still 2 commands; README updated everywhere (ports table, Mermaid diagram, the new endpoint's docs with a real response, repo tour, L1 checklist).
+
+Verified end-to-end through the 3002 proxy: fresh reset → empty feed → run-sla → the three rows with correct payloads (CL-0115 ops-lead breach, CL-0113 auto-close, CL-0111 "reminder 2 of 3" — the seed already had 1, caught by hand-checking the seed rather than trusting my test's guess); then filed PC-6's facts → rejection strip lights up with CL-0117 and the customer has exactly one row: the ACK. 96/96 backend tests green; all three frontends typecheck + build clean. Decision #51 logged; committed and pushed.
+
+Still waiting on the human: the PO email for Level 3 (20%), and click-throughs on all three surfaces (:3000, :3001, :3002).

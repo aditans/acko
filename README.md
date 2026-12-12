@@ -1,6 +1,6 @@
 # ClaimDesk
 
-A two-app motor-claims workspace: a customer app for filing and tracking a claim on the worst day of the month, and an ops desk where claims triage themselves — a pure TypeScript rules engine (depreciation, document checks, risk flags, R1–R8 triage, SLA job) decides, and the humans confirm. Every decision the engine makes is written to the audit trail in one plain-language line, e.g. *"R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track"*.
+A motor-claims workspace in three parts: a customer app for filing and tracking a claim on the worst day of the month; an ops desk where claims triage themselves — a pure TypeScript rules engine (depreciation, document checks, risk flags, R1–R8 triage, SLA job) decides, and the humans confirm; and an automation console that shows every machine-written message in one feed. Every decision the engine makes is written to the audit trail in one plain-language line, e.g. *"R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track"*.
 
 ## Run it (3 commands or fewer)
 
@@ -11,9 +11,9 @@ npm run install:all   # installs backend + both frontends
 npm run dev           # api on :8000, customer app on :3000, ops desk on :3001
 ```
 
-Then open **http://localhost:3000** (customer) and **http://localhost:3001** (ops).
+Then open **http://localhost:3000** (customer), **http://localhost:3001** (ops) and **http://localhost:3002** (automation console).
 
-Useful extras: `npm test` (93 backend tests), `python 2-student-kit/check_practice.py http://localhost:8000` (the kit's practice scorer).
+Useful extras: `npm test` (96 backend tests), `python 2-student-kit/check_practice.py http://localhost:8000` (the kit's practice scorer).
 
 ## Architecture diagram
 
@@ -22,6 +22,7 @@ flowchart LR
     subgraph Frontends["React + Vite + TypeScript"]
         CUST["Customer app<br/>file wizard + tracker<br/>:3000"]
         OPS["Ops desk<br/>queue + claim detail<br/>:3001"]
+        CONSOLE["Automation console<br/>B4 outbox feed + Run SLA<br/>:3002"]
     end
     subgraph Backend["Express API (:8000)"]
         ROUTES["routes/ (zod validation)"]
@@ -32,6 +33,7 @@ flowchart LR
 
     CUST -- "fetch /api" --> ROUTES
     OPS -- "fetch /api" --> ROUTES
+    CONSOLE -- "fetch /api" --> ROUTES
     ROUTES --> REPO
     REPO -- "reads passed in,<br/>decisions applied" --> ENGINE
     REPO --> DB
@@ -41,6 +43,7 @@ flowchart LR
 |---|---|---|
 | Customer app | 3000 | 5-step filing wizard (policy → incident → garage → docs/estimate → review), claim tracker with timeline, NCB Continue/Withdraw |
 | Ops app | 3001 | Filterable queue with stat chips and SLA-age badges, claim detail with declarations checklist, engine-decision card, audited status changes, Run-SLA button |
+| Automation console | 3002 | The desk-wide B4 outbox: every message the engine and the SLA job wrote, rendered as sentences with recipients and payloads; Run-SLA trigger; strips claims in REJECT_RECOMMENDED where the customer deliberately hasn't been told yet |
 | Backend API | 8000 | Express + zod; all business rules live in `backend/src/engine/` (pure functions, DB reads passed in — the same `evaluateNewClaim()` runs on filing, on R6-continue, and in tests) |
 | SQLite | — | `backend/data/claims.db`, seeded from `backend/seed/*.json` on first boot; `POST /api/admin/reset` restores the exact seed data any time |
 
@@ -105,6 +108,26 @@ What it does: runs the B5 SLA job over every `DOCS_PENDING / MANUAL_REVIEW / SEN
 Request body: `{"now": "2026-12-12T18:00:00"}` — `now` optional (server stamps IST); the judging script always sends it.
 Response: `{"actions": [{"claim_id": "CL-0111", "action": "REMINDER_SENT"}, {"claim_id": "CL-0113", "action": "AUTO_CLOSED"}, {"claim_id": "CL-0115", "action": "SLA_BREACH"}]}` — that is the real output on the freshly-reset seed data at 18:00.
 
+### GET /api/notifications — the desk-wide outbox feed
+What it does: every B4 notification in the outbox, newest first, joined with the holder's first name and the claim's current status. Read-only; the seed claims carry no notifications, so on a fresh reset it is empty and fills as claims are filed and the SLA job runs. The automation console (:3002) renders this feed.
+Response:
+```json
+{
+  "notifications": [
+    { "id": 42, "claim_id": "CL-0115", "to_role": "ops_lead", "template": "SLA_BREACH",
+      "payload": "{\"claim_id\":\"CL-0115\",\"status\":\"MANUAL_REVIEW\"}",
+      "created_at": "2026-12-12T18:00:00", "holder_first_name": "Sneha", "claim_status": "MANUAL_REVIEW" },
+    { "id": 41, "claim_id": "CL-0113", "to_role": "customer", "template": "AUTO_CLOSED",
+      "payload": "{\"claim_id\":\"CL-0113\"}", "created_at": "2026-12-12T18:00:00",
+      "holder_first_name": "Sameer", "claim_status": "AUTO_CLOSED" },
+    { "id": 40, "claim_id": "CL-0111", "to_role": "customer", "template": "REMINDER",
+      "payload": "{\"claim_id\":\"CL-0111\",\"reminders_sent\":2}", "created_at": "2026-12-12T18:00:00",
+      "holder_first_name": "Ayesha", "claim_status": "DOCS_PENDING" }
+  ]
+}
+```
+Payloads by template: `DOCS_MISSING {missing_documents}` · `APPROVED {amount_inr}` · `NCB_ADVISORY {payout_inr, ncb_at_stake_inr}` · `REMINDER {reminders_sent}` · `SLA_BREACH {status}`. REJECT_RECOMMENDED writes nothing — B4 requires a human to confirm a rejection before the customer is told, which is exactly what this feed makes auditable.
+
 ### GET /api/claims — ops queue
 What it does: lists claims for the ops desk; filtering and sorting happen in SQL.
 Query params: `status` (single or comma group, e.g. `REJECTED,AUTO_CLOSED,WITHDRAWN`), `claim_type`, `flag`, `q` (free text over claim id / reg no / holder / policy no), `sort` (`status_updated_at` | `claim_id` | `incident_date` | `estimated_payable_inr`), `order` (`asc`|`desc`), `limit`.
@@ -148,7 +171,7 @@ The competition gates Level 3 on the product owner's go-ahead after Levels 1–2
 
 ## What's done, what isn't
 
-- [x] **Level 1** — customer app (wizard, tracker, timeline, NCB decision, payout estimates) and ops desk (filterable queue, claim detail with declarations checklist and engine-decision card, audited status changes, Run-SLA button, reset). 93 backend tests green.
+- [x] **Level 1** — customer app (wizard, tracker, timeline, NCB decision, payout estimates) and ops desk (filterable queue, claim detail with declarations checklist and engine-decision card, audited status changes, Run-SLA button, reset), plus the automation console (desk-wide B4 outbox feed, Run-SLA trigger, the human-confirm-before-rejecting strip). 96 backend tests green.
 - [x] **Level 2** — the full rules engine: payout math (depreciation buckets, zero-dep 2-claim limit, deductible, IDV clamp, theft/total-loss = IDV − ₹1,000), B1 documents, B2 flags, R1–R8 triage, B4 outbox, B5 SLA job, R6 customer follow-through. `python3 check_practice.py http://localhost:8000` → **7/7**:
 
 ```
@@ -173,4 +196,4 @@ The laptop is the primary judged environment — everything above runs locally w
 
 ## Repo tour
 
-`backend/src/engine/` (the rules, pure and unit-tested) · `backend/src/repo.ts` (every SQL write, all audited) · `backend/src/routes/` (zod-validated endpoints) · `frontend/customer` · `frontend/ops` · `RULES_NOTES.md` (the engine spec, boundaries and rule text) · `DECISION_LOG.md` (every real choice, timed, with reasons) · `PRODUCT_NOTE.md` · `plan.md` (the build plan) · `2-student-kit/` (the competition kit, untouched).
+`backend/src/engine/` (the rules, pure and unit-tested) · `backend/src/repo.ts` (every SQL write, all audited) · `backend/src/routes/` (zod-validated endpoints) · `frontend/customer` · `frontend/ops` · `frontend/console` (the automation console) · `RULES_NOTES.md` (the engine spec, boundaries and rule text) · `DECISION_LOG.md` (every real choice, timed, with reasons) · `PRODUCT_NOTE.md` · `plan.md` (the build plan) · `2-student-kit/` (the competition kit, untouched).
