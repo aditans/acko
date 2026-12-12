@@ -1,6 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { adminRouter } from './routes/admin.js'
+import { agentRouter } from './routes/agent.js'
 import { claimsRouter } from './routes/claims.js'
 import { directoryRouter } from './routes/directory.js'
 import { seedIfEmpty } from './seed.js'
@@ -12,6 +13,7 @@ app.use(express.json())
 seedIfEmpty()
 
 app.use('/api', adminRouter)
+app.use('/api', agentRouter)
 app.use('/api', claimsRouter)
 app.use('/api', directoryRouter)
 

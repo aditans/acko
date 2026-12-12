@@ -1,6 +1,6 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { ApiError, rememberClaim, streamAgentChat, type AgentChatMessage, type AgentEvent } from '../lib/api'
+import { api, ApiError, rememberClaim, streamAgentChat, type AgentChatMessage, type AgentEvent, type FileClaimPayload } from '../lib/api'
 import { Card } from '../components/ui'
 
 interface ClaimPreview {
@@ -17,20 +17,27 @@ export function ClaimAssistantStub() {
   const [input, setInput] = useState('')
   const [events, setEvents] = useState<AgentEvent[]>([])
   const [preview, setPreview] = useState<ClaimPreview | null>(null)
+  const [previewDraft, setPreviewDraft] = useState<FileClaimPayload | null>(null)
   const [claimId, setClaimId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const confirmationStarted = useRef(false)
 
   async function runTurn(history: AgentChatMessage[], confirm = false) {
     setBusy(true)
     setError(null)
     setPreview(null)
+    setPreviewDraft(null)
     setClaimId(null)
     let responseText = ''
+    let candidateDraft: FileClaimPayload | null = null
 
     try {
       for await (const event of streamAgentChat(history, confirm)) {
         if (event.type !== 'done') setEvents((current) => [...current, event])
+        if (event.type === 'tool_call' && event.name === 'preview_claim') {
+          candidateDraft = event.args as unknown as FileClaimPayload
+        }
         if (event.type === 'text') responseText += event.text
         if (event.type === 'error') setError(event.message)
         if (event.type === 'filed') {
@@ -39,7 +46,7 @@ export function ClaimAssistantStub() {
         }
         if (event.type === 'tool_result' && event.name === 'preview_claim') {
           const result = event.result as Partial<ClaimPreview> & { filed?: boolean; error?: string }
-          if (!result.error && result.status && typeof result.estimated_payable_inr === 'number') {
+          if (!result.error && candidateDraft && result.status && typeof result.estimated_payable_inr === 'number') {
             setPreview({
               status: result.status,
               rule_id: result.rule_id ?? '',
@@ -48,6 +55,7 @@ export function ClaimAssistantStub() {
               flags: result.flags ?? [],
               missing_documents: result.missing_documents ?? [],
             })
+            setPreviewDraft(candidateDraft)
           }
         }
       }
@@ -69,11 +77,23 @@ export function ClaimAssistantStub() {
     void runTurn(history)
   }
 
-  function confirmFiling() {
-    if (!preview || busy || claimId) return
-    const history = [...messages, { role: 'user' as const, content: 'I confirm. Please file the claim using the preview above.' }]
-    setMessages(history)
-    void runTurn(history, true)
+  async function confirmFiling() {
+    if (!preview || !previewDraft || busy || claimId || confirmationStarted.current) return
+    confirmationStarted.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await api.fileClaim(previewDraft)
+      rememberClaim(result.claim_id)
+      setClaimId(result.claim_id)
+      setPreview(null)
+      setPreviewDraft(null)
+    } catch (caught) {
+      confirmationStarted.current = false
+      setError(caught instanceof ApiError ? caught.message : 'Could not file the claim. Please try again.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -159,13 +179,14 @@ export function ClaimAssistantStub() {
             <p className="mt-2 text-sm text-slate-600">Still needed: {preview.missing_documents.join(', ')}</p>
           )}
           {preview.flags.length > 0 && <p className="mt-1 text-xs text-slate-500">Flags: {preview.flags.join(', ')}</p>}
+          {previewDraft && <PreviewDetails draft={previewDraft} />}
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !previewDraft}
             onClick={confirmFiling}
             className="mt-4 min-h-11 w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:bg-slate-300 sm:w-auto"
           >
-            Confirm and file this claim
+            {busy ? 'Filing…' : 'Confirm and file this claim'}
           </button>
         </Card>
       )}
@@ -185,6 +206,26 @@ export function ClaimAssistantStub() {
         <Link to="/" className="text-slate-500 hover:underline">Back home</Link>
       </div>
     </div>
+  )
+}
+
+function PreviewDetails({ draft }: { draft: FileClaimPayload }) {
+  return (
+    <dl className="mt-4 grid gap-2 border-t border-slate-200 pt-4 text-sm sm:grid-cols-[130px_1fr]">
+      <dt className="text-slate-500">Policy</dt><dd className="font-medium text-slate-800">{draft.policy_no}</dd>
+      <dt className="text-slate-500">Incident</dt><dd className="font-medium text-slate-800">{draft.claim_type} · {draft.incident_date}</dd>
+      <dt className="text-slate-500">Garage</dt><dd className="font-medium text-slate-800">{draft.garage_id}</dd>
+      <dt className="text-slate-500">Description</dt><dd className="text-slate-700">{draft.description || 'Not provided'}</dd>
+      <dt className="text-slate-500">Cause</dt><dd className="text-slate-700">{draft.declarations.cause}</dd>
+      <dt className="text-slate-500">Estimate</dt>
+      <dd className="text-slate-700">
+        {draft.estimate.length > 0
+          ? draft.estimate.map((line) => `${line.item} (${line.part_type}): ₹${line.amount_inr.toLocaleString('en-IN')}`).join('; ')
+          : 'No estimate lines'}
+      </dd>
+      <dt className="text-slate-500">Documents on hand</dt>
+      <dd className="text-slate-700">{draft.documents_submitted.length ? draft.documents_submitted.join(', ') : 'None yet'}</dd>
+    </dl>
   )
 }
 

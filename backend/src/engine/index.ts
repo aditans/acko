@@ -119,9 +119,10 @@ export function evaluateNewClaim(ctx: EvaluateContext): EngineDecision {
 
   // R1/R2 pay nothing (B3); every other status exposes the payout estimate.
   const estimatedPayableInr = triage.ruleId === 'R1' || triage.ruleId === 'R2' ? 0 : payout.payableInr
+  const responseMissingDocuments = triage.ruleId === 'R1' || triage.ruleId === 'R2' ? [] : missing
 
   const notifications = filingNotifications(triage.status, {
-    missingDocuments: missing,
+    missingDocuments: responseMissingDocuments,
     estimatedPayableInr,
     ncbAtStakeInr: triage.ncbAtStakeInr,
   })
@@ -131,7 +132,7 @@ export function evaluateNewClaim(ctx: EvaluateContext): EngineDecision {
     ruleId: triage.ruleId,
     reason: triage.reason,
     flags: finalFlags,
-    missingDocuments: missing,
+    missingDocuments: responseMissingDocuments,
     estimatedPayableInr,
     ncbAtStakeInr: triage.ncbAtStakeInr,
     notifications,

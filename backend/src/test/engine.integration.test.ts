@@ -75,6 +75,24 @@ describe('the seven practice claims (scorer semantics: fresh reset each)', () =>
       expect(triaged.detail).toMatch(/^R\d:/)
     })
   }
+
+  it('R2 returns no missing documents when an exclusion wins before the document check', async () => {
+    seedDatabase()
+    const pc1 = claimsById.get('PC-1')!
+    const claim = {
+      ...pc1,
+      claim_id: 'TEST-R2-MISSING-DOCS',
+      documents_submitted: [],
+      declarations: { ...(pc1.declarations as object), cause: 'mechanical_breakdown' },
+    }
+
+    const res = await post('/api/claims', claim)
+
+    expect(res.status).toBe(201)
+    expect(res.json.status).toBe('REJECT_RECOMMENDED')
+    expect(res.json.estimated_payable_inr).toBe(0)
+    expect(res.json.missing_documents).toEqual([])
+  })
 })
 
 describe('B5 SLA self-test on the seed data (now = 2026-12-12T18:00:00)', () => {

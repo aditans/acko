@@ -4,6 +4,7 @@ import { evaluateNewClaim, type EngineDecision, type EnginePolicy } from './engi
 import { APPROVED_STATUSES, daysBetween, liveDuplicates } from './engine/flags.js'
 import { evaluateSla } from './engine/sla.js'
 import { filingNotifications } from './engine/notifications.js'
+import { nowIst } from './util/time.js'
 
 /** Claim data access. All writes go through here so events/notifications stay consistent. */
 
@@ -78,6 +79,68 @@ export function createClaim(claim: NewClaim, decision: EngineDecision, at: strin
     }
   })
   insert()
+}
+
+/** Next free CL- number after the highest existing one (seed ends at CL-0116 -> CL-0117). */
+export function nextClaimId(): string {
+  const rows = db.prepare('SELECT claim_id FROM claims').all() as { claim_id: string }[]
+  let max = 100
+  for (const row of rows) {
+    const match = /^CL-(\d+)$/.exec(row.claim_id)
+    if (match) max = Math.max(max, Number(match[1]))
+  }
+  return `CL-${String(max + 1).padStart(4, '0')}`
+}
+
+export type FileClaimResult =
+  | { ok: false; code: 'POLICY_NOT_FOUND' | 'GARAGE_NOT_FOUND' | 'CLAIM_EXISTS'; message: string }
+  | { ok: true; filed: NewClaim; decision: EngineDecision }
+
+/** The one filing path in the product (decision #56): the judged POST /claims
+ *  endpoint and the Level 3 agent's file_claim tool both call this, so nothing can
+ *  ever be written except through the same validated, engine-driven, transactional
+ *  route. Prior claims are read *before* the insert so the new claim never counts
+ *  as its own duplicate and is not yet an "approved claim" for the M-5 zero-dep limit. */
+export function fileNewClaim(claim: NewClaim): FileClaimResult {
+  const policy = getPolicyForEngine(claim.policy_no)
+  if (!policy) return { ok: false, code: 'POLICY_NOT_FOUND', message: `No policy ${claim.policy_no}` }
+  const garage = getGarageForEngine(claim.garage_id)
+  if (!garage) return { ok: false, code: 'GARAGE_NOT_FOUND', message: `No garage ${claim.garage_id}` }
+
+  let claimId = claim.claim_id ?? nextClaimId()
+  if (claimExists(claimId)) {
+    if (claim.claim_id) return { ok: false, code: 'CLAIM_EXISTS', message: `Claim ${claimId} already exists` }
+    // Generated collision (impossible unless seeds were replaced) — try the next number.
+    do {
+      claimId = nextClaimId()
+    } while (claimExists(claimId))
+  }
+
+  const filed: NewClaim = { ...claim, claim_id: claimId, reported_at: claim.reported_at ?? nowIst() }
+  const priorClaims = getPriorClaimsOnPolicy(filed.policy_no)
+  const decision = evaluateNewClaim({ claim: filed, policy, garage, priorClaimsOnPolicy: priorClaims })
+  createClaim(filed, decision, nowIst())
+  return { ok: true, filed, decision }
+}
+
+/** The judged contract response shape for a filing — identical whether the claim
+ *  arrived from the wizard, the judges' script, or the chat agent. */
+export function filingResponse(claimId: string, decision: EngineDecision): {
+  claim_id: string
+  status: string
+  flags: string[]
+  estimated_payable_inr: number
+  missing_documents: string[]
+  notifications: string[]
+} {
+  return {
+    claim_id: claimId,
+    status: decision.status,
+    flags: decision.flags,
+    estimated_payable_inr: decision.estimatedPayableInr,
+    missing_documents: decision.missingDocuments,
+    notifications: ['ACK', ...decision.notifications.map((n) => n.template)],
+  }
 }
 
 // ---------------------------------------------------------------------------
