@@ -370,36 +370,6 @@ PRODUCT_NOTE.md written per the kit template: who it's for (customer on their wo
 
 Next: Phase 5 — the Level 2 engine. Pure TypeScript modules in backend/src/engine/ (documents, depreciation, payout, flags, triage, notifications, sla, index) with unit tests using the hand-traced practice vectors, wired into POST /api/claims, then POST /api/admin/run-sla with the seed-data self-test (CL-0111 REMINDER_SENT, CL-0113 AUTO_CLOSED, CL-0115 SLA_BREACH, nothing else), then check_practice.py → 7/7, then R6 Continue/Decline endpoints + customer buttons, engine-decision card in ops, estimate display for customers, and the Run-SLA button. Gate before anything else: 7/7.
 
-**update — Phase 5 engine built and passing (same session)**
-
-The engine is in: 8 pure modules in backend/src/engine/ (depreciation, documents, payout, flags, triage, notifications, sla, index). Every rule from RULES_NOTES is code: the M-4 buckets with full-month car age, fixed rates per material, M-5 zero-dep with the 2-approved-claims-this-year limit, the ₹1,000 deductible, the IDV clamp, theft/total-loss = IDV − ₹1,000 (decision #15), B1 doc lists, all B2 flags on every filing (NCB_ADVISORY only when R6 is the matching rule), R1–R8 first-match-wins with one-line reasons ("R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track"), the B4 outbox matrix, and B5's S1/S2/S3 with reminders that never touch status_updated_at. All DB reads happen in the route/repo layer and get passed in — the same evaluateNewClaim() runs on filing, on R6-continue, and in tests.
-
-Wired: POST /api/claims now runs the engine (contract shape unchanged), POST /api/admin/run-sla takes {now} and applies S1/S2/S3 with full audit, POST /api/claims/:id/ncb-decision implements the PO-confirmed R6 follow-through (Continue re-triages with R6 acknowledged — PC-7 → FAST_TRACK_APPROVED ₹3,300; Decline → WITHDRAWN).
-
-Verified: 93/93 backend tests (unit vectors for every bucket/boundary, integration test mirrors the scorer's exact semantics — reset before each claim), then the real gate: check_practice.py → **7/7 PASS**, and live run-sla on fresh seed at 2026-12-12T18:00:00 fires exactly CL-0111 REMINDER_SENT, CL-0113 AUTO_CLOSED, CL-0115 SLA_BREACH. Also caught and fixed a trap: `tsc` had compiled stale test copies into dist/ that vitest was picking up — vitest now only includes src/, dist/ cleaned.
-
-Decisions #41–45 logged (fast-track amount is the amount of record; unknown causes treated as exclusions conservatively; S1 clock takes the later of reminder/status stamps; NCB_ALREADY_DECIDED guard precedence; the pure-module architecture itself).
-
-Still to do for Phase 5: surface the engine in both UIs — customer NCB Continue/Decline buttons + payout estimate on the track page, engine-decision card in the ops claim detail, Run-SLA button in the ops header — then the end-to-end check (reset → file through the customer app → fast-track appears in the ops queue).
-
-**update 2 — engine surfaced in both UIs; Phase 5 complete (same session)**
-
-Both apps now show the engine's work. Customer track page: an "Your choice" card when an NCB advisory is pending — both numbers side by side ("this claim would pay ₹3,300" vs "your No-Claim Bonus is worth ₹3,825"), one-tap Continue / Withdraw buttons (decision #47: the person clicking and the person affected are the same, so the card is the confirm), and the page re-renders from the endpoint's refreshed claim. In-progress statuses now show an estimated-payout card framed as post-depreciation/deductible with "the claims officer confirms the final amount". The timeline gives the engine's events friendly titles ("Automatic assessment", "Your No-Claim Bonus decision") and hides internal SLA_BREACH alerts (#46).
-
-Ops desk: an "Engine decision" card on claim detail — the one-line reason (e.g. "R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track"), when it was decided, the estimated payable, and for NCB-pending claims the amount at stake; a "Run SLA" button in the header runs the B5 job at real now and toasts a readable one-line summary per action, reloading the queue.
-
-Verified end to end through both apps' proxies: reset → wizard filing (no claim_id, exactly what the UI sends) → CL-0117 FAST_TRACK_APPROVED ₹6,750 visible instantly in the ops desk with its engine line; PC-7 facts → CUSTOMER_CONFIRMATION_PENDING [NCB_ADVISORY] → Continue → FAST_TRACK_APPROVED ₹3,300 with "(R6 advisory acknowledged)" on the re-triage line and the full event story (FILED → TRIAGED → NCB_DECISION → TRIAGED); Run-SLA at real now fired CL-0111 reminder, CL-0113 auto-close, CL-0115 breach. Both apps typecheck + build clean (their build scripts run tsc first). Decisions #46–48 logged. Committed and pushed.
-
-Phase 5 is done: engine, endpoints, both UIs, 7/7 on the practice checker. Next per plan.md §6: Phase 6 — the README (run in ≤3 commands, architecture, full API docs) and checking the kit's other deliverables, then Render deployment only after docs. Level 3 (the agent) stays gated on the PO's go-ahead.
-
-**update 3 — Phase 6 done: README.md written (same session)**
-
-README.md written at the repo root per the kit's README-template.docx, with every section it asks for: run in 2 commands (`npm run install:all`, `npm run dev` — the backend seeds itself, no setup step); a Mermaid architecture diagram (customer 3000 + ops 3001 → Express API 8000 → pure engine → SQLite) with the part/port table; full API docs — base URL and all 12 endpoints with method, path, request body, response shape, and real verified examples (the PC-1 filing that fast-tracks at ₹6,750, the run-sla output on fresh seed, the NCB continue flow); Level 3 option declared as 3B (reviewer copilot) — explicitly marked not-built and gated on the PO's go-ahead; and the what's-done checklist with the actual `check_practice.py` output pasted (7/7, plus the 3 run-sla actions). Also a repo tour so a judge landing cold knows where everything lives.
-
-Decision #49 logged (3B declared as the chosen L3 option since the engine it showcases is done — still gated). PRODUCT_NOTE.md was already committed at the start of the session with its lateness logged. Committed and pushed.
-
-**Session state after this point:** Phase 5 (engine, 93 tests, 7/7) and Phase 6 (README, product note, decision log at 49 entries) are complete and pushed. Remaining, all needing the human: (1) email the PO for the Level 3 go-ahead — if it arrives before ~14:30, build 3B per plan.md §7 (tool-loop agent, every call visible, human approves everything); (2) optional Render deployment per plan.md §8 (needs their account login); (3) click through both apps and report bugs — take the reports seriously and root-cause. Code freeze 16:00.
-
 
 8. now i would like to transfer the building process to a more capable model so i would like to you make a plan.md for all the future plans and changes that u aregoing to think and also refer the newer model to refer to what all prereqs before going on all out and all then things that he needs to take in consideration while building and all the context
 
@@ -424,3 +394,37 @@ What's inside plan.md
 §10 — Cheat sheet: run commands, detached server starts, test conventions, and every trap I already survived (shadcn CLI versions, TS6, Vite 8, better-sqlite3 in Docker).
 
 The next model can start cold, read plan.md, and be fully operational in minutes. When you're ready to switch, just open the new session in this folder and point it at plan.md.
+
+__-swicthed models__
+
+9. i would like you to go thro the entire workspace and read plan.md
+**reply**
+
+Phase 6 pushed (5a41383). Final verification sweep before reporting — full test suite, scorer, and all three services:
+
+Phase 5 and Phase 6 are both done, tested, and pushed. Here's where things stand:
+
+Phase 5 — the Level 2 engine ✅ (commits db93356, b609ef1)
+The engine — 8 pure TypeScript modules in backend/src/engine/, zero LLM, all DB reads passed in from the routes. Every rule from RULES_NOTES is code: depreciation buckets, zero-dep 2-claim limit, deductible + IDV clamp, theft/total-loss = IDV − ₹1,000, B1 docs, all B2 flags, R1–R8 first-match-wins with one-line reasons, B4 outbox, B5 SLA job.
+
+Verified three ways:
+
+93/93 backend tests — unit vectors for every bucket and boundary, plus an integration test that mirrors the scorer's exact semantics
+check_practice.py → 7/7 PASS (the gate), and live run-sla on fresh seed at 18:00 fires exactly CL-0111 reminder, CL-0113 auto-close, CL-0115 breach
+End-to-end through both apps: filed via the customer app's proxy (no claim_id, exactly what the wizard sends) → CL-0117 fast-tracked at ₹6,750 → instantly visible in the ops desk with its engine line. PC-7 path → NCB advisory → Continue → ₹3,300 fast-track; Withdraw → WITHDRAWN.
+Both UIs now show the engine's work: customer track page has the NCB choice card (both numbers side by side, one-tap buttons) and estimated-payout cards; ops desk has the "Engine decision" card on claim detail and a Run SLA button in the header. I also caught a trap: tsc had compiled stale test copies into dist/ that vitest was running — fixed the vitest config so that can't happen again.
+
+Phase 6 — submission docs ✅ (commit 5a41383)
+PRODUCT_NOTE.md — committed earlier (~1h10m late, honestly logged in #39)
+README.md — per the kit template: 2-command run, Mermaid architecture, full API docs for all 12 endpoints with real verified examples, the pasted 7/7 output, L3 declared as 3B with the gate stated plainly
+DECISION_LOG.md — now 49 timed entries, every one defensible in the viva
+What needs you now (freeze at 16:00, ~3 hours left)
+Email the PO for the Level 3 go-ahead — that's the gate for Phase 7 (20%). If it arrives before ~14:30, I'll build 3B: the reviewer copilot for ops, acting only through exposed tools, every call visible, never approving/rejecting on its own.
+Click through both apps and report anything off — localhost:3000 (customer) and :3001 (ops). DB is freshly reset; hit "Run SLA" in the ops header to watch the sweep fire live. I'll root-cause anything you find.
+Optional: Render deployment (plan.md §8 has the full recipe) — it needs your account login, and the laptop remains the primary judged environment either way.
+
+**update 4 — the customer "inbox" question (13:09)**
+
+The human asked whether the customer needs an inbox for ops reminders, and whether that implies a login. Answered from the rules: B4 scopes notifications to the claim ("write to an outbox"), Part C has no auth anywhere, and Level 1 is "filing and tracking a claim" — the claim number is the access key, courier-tracking style. The inbox already existed: the track page's "Updates we sent you" card renders the per-claim outbox, and S1/S2 write customer-addressed REMINDER / AUTO_CLOSED rows during run-sla — verified live (CL-0111 shows the reminder, CL-0113 the auto-close notice). Login rejected: zero judged points, synthetic seed data has no credentials, an auth wall adds click-through friction for evaluators, and it's a multi-endpoint change on freeze day. Logged as #50.
+
+But the check surfaced a real bug, now fixed: the card rendered ALL outbox rows, including ops-lead ones — a customer with a breached review claim (CL-0115) saw a raw "SLA_BREACH" line in their updates. The card now filters to to_role === 'customer' (the empty card hides entirely), completing decision #46, which had already filtered breach events from the customer timeline. The ops desk keeps the full outbox — its card was retitled "Customer notifications" → "Notification outbox" so the title stays truthful now that ops-lead rows appear in it. Both apps typecheck + build clean; verified against a live run-sla sweep; decision #50 logged. Committed and pushed.

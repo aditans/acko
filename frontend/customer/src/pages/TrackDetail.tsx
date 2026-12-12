@@ -207,16 +207,18 @@ export function TrackDetail() {
         </div>
       </Card>
 
-      {claim.notifications.length > 0 && (
+      {claim.notifications.some((n) => n.to_role === 'customer') && (
         <Card>
           <h3 className="font-semibold text-slate-900">Updates we sent you</h3>
           <ul className="mt-3 space-y-2 text-sm">
-            {claim.notifications.map((n) => (
-              <li key={n.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-2.5">
-                <span className="font-medium text-slate-700">{templateCopy(n.template)}</span>
-                <span className="text-xs text-slate-400">{formatDateTime(n.created_at)}</span>
-              </li>
-            ))}
+            {claim.notifications
+              .filter((n) => n.to_role === 'customer') // SLA_BREACH rows are addressed to the ops lead, not the customer (decision #50)
+              .map((n) => (
+                <li key={n.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-2.5">
+                  <span className="font-medium text-slate-700">{templateCopy(n.template)}</span>
+                  <span className="text-xs text-slate-400">{formatDateTime(n.created_at)}</span>
+                </li>
+              ))}
           </ul>
         </Card>
       )}

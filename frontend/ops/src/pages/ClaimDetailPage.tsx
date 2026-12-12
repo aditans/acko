@@ -288,10 +288,10 @@ export function ClaimDetailPage() {
           </Card>
 
           <Card>
-            <CardHeader><CardTitle>Customer notifications</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Notification outbox</CardTitle></CardHeader>
             <CardContent>
               {claim.notifications.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Nothing sent to the customer yet.</p>
+                <p className="text-sm text-muted-foreground">Nothing sent yet — no automatic messages for this claim.</p>
               ) : (
                 <ul className="space-y-2 text-sm">
                   {claim.notifications.map((n) => (
