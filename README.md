@@ -13,7 +13,7 @@ npm run dev           # api on :8000, customer app on :3000, ops desk on :3001
 
 Then open **http://localhost:3000** (customer), **http://localhost:3001** (ops) and **http://localhost:3002** (automation console).
 
-Useful extras: `npm test` (96 backend tests), `python 2-student-kit/check_practice.py http://localhost:8000` (the kit's practice scorer).
+Useful extras: `npm test` (101 backend tests), `python 2-student-kit/check_practice.py http://localhost:8000` (the kit's practice scorer).
 
 ## Architecture diagram
 
@@ -29,7 +29,7 @@ flowchart LR
         REPO["repo.ts (all SQL + audited writes)"]
         ENGINE["engine/ (pure TypeScript, zero LLM)<br/>depreciation · documents · payout · flags<br/>triage R1-R8 · notifications · SLA"]
     end
-    DB[("SQLite<br/>better-sqlite3<br/>8 tables, seed-on-boot")]
+    DB[("SQLite<br/>better-sqlite3<br/>9 tables, seed-on-boot")]
 
     CUST -- "fetch /api" --> ROUTES
     OPS -- "fetch /api" --> ROUTES
@@ -41,11 +41,11 @@ flowchart LR
 
 | Part | Port | What it is |
 |---|---|---|
-| Customer app | 3000 | 5-step filing wizard (policy → incident → garage → docs/estimate → review), claim tracker with timeline, NCB Continue/Withdraw |
+| Customer app | 3000 | 5-step filing wizard (policy → incident → garage → docs/estimate → review), claim tracker with timeline, "Still needed from you" document buttons, NCB Continue/Withdraw |
 | Ops app | 3001 | Filterable queue with stat chips and SLA-age badges, claim detail with declarations checklist, engine-decision card, audited status changes, Run-SLA button |
 | Automation console | 3002 | The desk-wide B4 outbox: every message the engine and the SLA job wrote, rendered as sentences with recipients and payloads; Run-SLA trigger; strips claims in REJECT_RECOMMENDED where the customer deliberately hasn't been told yet |
 | Backend API | 8000 | Express + zod; all business rules live in `backend/src/engine/` (pure functions, DB reads passed in — the same `evaluateNewClaim()` runs on filing, on R6-continue, and in tests) |
-| SQLite | — | `backend/data/claims.db`, seeded from `backend/seed/*.json` on first boot; `POST /api/admin/reset` restores the exact seed data any time |
+| SQLite | — | `backend/data/claims.db`, seeded from `backend/seed/*.json` on first boot; `POST /api/admin/reset` restores the exact seed data any time. The file is durable — every claim, event and notification survives restarts; only new activity or the reset ever changes it |
 
 ## API documentation
 
@@ -157,6 +157,12 @@ Request body: `{"decision": "CONTINUE"}` — `CONTINUE` | `DECLINED`.
 Response: the refreshed claim detail (`status: "FAST_TRACK_APPROVED"`, `ncb_decision: "CONTINUE"`).
 Errors: 404 unknown claim; 409 `NCB_NOT_PENDING` / `NCB_ALREADY_DECIDED`.
 
+### POST /api/claims/:claimId/documents — the R3 follow-through
+What it does: the customer's answer to a document request (the track page's "I've sent this" button). Records the newly provided documents, then re-runs triage on the claim's own facts — completing the documents can move the claim down the ladder on its own (R7 fast track, or the R6 NCB advisory the missing documents were blocking). A partial submission keeps the claim `DOCS_PENDING` and never moves `status_updated_at` (the SLA clock only advances on a status change); re-sending a document the claim already has is a no-op.
+Request body: `{"documents": ["REPAIR_ESTIMATE", "PHOTOS"]}` — any kit document type (`RC · DRIVING_LICENCE · REPAIR_ESTIMATE · PHOTOS · FIR · BOTH_KEYS`; the accepted list is derived from the engine's required-documents table).
+Response: the refreshed claim detail — e.g. the last missing document lands and the claim returns `status: "FAST_TRACK_APPROVED"` with the `APPROVED` notification already in the outbox.
+Errors: 400 `INVALID_DOCUMENTS` (non-kit type or empty list); 404 unknown claim; 409 `DOCS_NOT_PENDING` (the claim has moved past its document request).
+
 ### GET /api/policies/lookup?policy_no=MP-1001&reg_no=ka-01-ab-1234
 What it does: identifies a policy by number + registration (case-insensitive reg) — step 1 of the customer wizard.
 Response: the policy (holder, vehicle, IDV, period, zero-dep add-on, NCB %, base OD premium). 404 if the registration doesn't match, 400 if a param is missing.
@@ -171,7 +177,7 @@ The competition gates Level 3 on the product owner's go-ahead after Levels 1–2
 
 ## What's done, what isn't
 
-- [x] **Level 1** — customer app (wizard, tracker, timeline, NCB decision, payout estimates) and ops desk (filterable queue, claim detail with declarations checklist and engine-decision card, audited status changes, Run-SLA button, reset), plus the automation console (desk-wide B4 outbox feed, Run-SLA trigger, the human-confirm-before-rejecting strip). 96 backend tests green.
+- [x] **Level 1** — customer app (wizard, tracker, timeline, document resend buttons, NCB decision, payout estimates) and ops desk (filterable queue, claim detail with declarations checklist and engine-decision card, audited status changes, Run-SLA button, reset), plus the automation console (desk-wide B4 outbox feed, Run-SLA trigger, the human-confirm-before-rejecting strip). 101 backend tests green.
 - [x] **Level 2** — the full rules engine: payout math (depreciation buckets, zero-dep 2-claim limit, deductible, IDV clamp, theft/total-loss = IDV − ₹1,000), B1 documents, B2 flags, R1–R8 triage, B4 outbox, B5 SLA job, R6 customer follow-through. `python3 check_practice.py http://localhost:8000` → **7/7**:
 
 ```

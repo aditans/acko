@@ -278,6 +278,11 @@ export function getClaimDetail(claimId: string): unknown | null {
 
   return {
     ...serializeClaimRow(row),
+    // Same display fields the queue returns (holder, vehicle) — the detail pages
+    // render them in their headers; getClaimDetail's query already selected them.
+    holder_first_name: row.holder_first_name,
+    reg_no: row.reg_no,
+    make_model: row.make_model,
     policy: policy ? serializePolicy(policy) : null,
     garage: { garage_id: row.garage_id, name: row.garage_name, city: row.garage_city, network: !!row.garage_network },
     documents,
@@ -487,5 +492,100 @@ export function applyNcbDecision(claimId: string, decision: 'CONTINUE' | 'DECLIN
     }
   })
   apply()
+  return { ok: true, detail: getClaimDetail(claimId) }
+}
+
+// ---------------------------------------------------------------------------
+// R3 follow-through: the customer provides missing documents.
+// ---------------------------------------------------------------------------
+
+export type DocsSubmitResult =
+  | { ok: true; detail: unknown }
+  | { ok: false; code: 'CLAIM_NOT_FOUND' | 'DOCS_NOT_PENDING' }
+
+/** The customer's answer to a document request. Records newly provided documents,
+ *  then re-runs triage with the full ladder: with the documents complete the claim
+ *  falls through R3 to R4–R8 on its own facts (R6 may now fire — the advisory was
+ *  never answered). A partial submission keeps the claim DOCS_PENDING and leaves
+ *  status_updated_at untouched — the SLA clock only moves on a status change
+ *  (same principle as reminders, decision #19). Re-sending an already-provided
+ *  document is a no-op: nothing new, no event, no re-triage. */
+export function addCustomerDocuments(claimId: string, docs: string[], at: string): DocsSubmitResult {
+  const row = db.prepare('SELECT claim_id, policy_no, status FROM claims WHERE claim_id = ?').get(claimId) as
+    | { claim_id: string; policy_no: string; status: string }
+    | undefined
+  if (!row) return { ok: false, code: 'CLAIM_NOT_FOUND' }
+  if (row.status !== 'DOCS_PENDING') return { ok: false, code: 'DOCS_NOT_PENDING' }
+
+  const existing = new Set(
+    (db.prepare('SELECT doc_type FROM claim_documents WHERE claim_id = ?').all(claimId) as { doc_type: string }[]).map(
+      (d) => d.doc_type,
+    ),
+  )
+  const fresh = docs.filter((d) => !existing.has(d))
+  if (fresh.length === 0) return { ok: true, detail: getClaimDetail(claimId) }
+
+  const policy = getPolicyForEngine(row.policy_no)
+  const claim = db
+    .prepare(`
+      SELECT c.claim_type, c.incident_date, c.reported_at,
+             c.driver_had_valid_licence, c.alcohol_involved, c.commercial_use, c.cause
+      FROM claims c WHERE c.claim_id = ?
+    `)
+    .get(claimId) as any
+  const garage = db
+    .prepare('SELECT network FROM garages g JOIN claims c ON c.garage_id = g.garage_id WHERE c.claim_id = ?')
+    .get(claimId) as { network: number } | undefined
+  if (!policy || !claim || !garage) return { ok: false, code: 'CLAIM_NOT_FOUND' }
+
+  const submit = db.transaction(() => {
+    const insertDoc = db.prepare('INSERT OR IGNORE INTO claim_documents (claim_id, doc_type) VALUES (?, ?)')
+    for (const doc of fresh) insertDoc.run(claimId, doc)
+    addEvent(claimId, at, 'customer', 'DOCS_SUBMITTED', `Customer provided: ${[...fresh].sort().join(', ')}`)
+
+    const redecision = evaluateNewClaim({
+      claim: {
+        claim_type: claim.claim_type,
+        incident_date: claim.incident_date,
+        reported_at: claim.reported_at,
+        declarations: {
+          driver_had_valid_licence: !!claim.driver_had_valid_licence,
+          alcohol_involved: !!claim.alcohol_involved,
+          commercial_use: !!claim.commercial_use,
+          cause: claim.cause,
+        },
+        documents_submitted: [...existing, ...fresh],
+        estimate: db
+          .prepare('SELECT item, part_type, amount_inr FROM claim_estimate_lines WHERE claim_id = ? ORDER BY id')
+          .all(claimId) as any[],
+      },
+      policy,
+      garage: { network: !!garage.network },
+      priorClaimsOnPolicy: getPriorClaimsOnPolicy(row.policy_no, claimId),
+    })
+
+    if (redecision.status !== row.status) {
+      db.prepare(`
+        UPDATE claims
+        SET status = ?, status_updated_at = ?, estimated_payable_inr = ?, approved_amount_inr = ?
+        WHERE claim_id = ?
+      `).run(
+        redecision.status,
+        at,
+        redecision.estimatedPayableInr,
+        redecision.status === 'FAST_TRACK_APPROVED' ? redecision.estimatedPayableInr : null,
+        claimId,
+      )
+    }
+    addEvent(claimId, at, 'system', 'TRIAGED', redecision.reason)
+    for (const n of filingNotifications(redecision.status, {
+      missingDocuments: redecision.missingDocuments,
+      estimatedPayableInr: redecision.estimatedPayableInr,
+      ncbAtStakeInr: redecision.ncbAtStakeInr,
+    })) {
+      addNotification(claimId, 'customer', n.template, n.payload, at)
+    }
+  })
+  submit()
   return { ok: true, detail: getClaimDetail(claimId) }
 }

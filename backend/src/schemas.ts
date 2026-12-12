@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { REQUIRED_DOCS } from './engine/documents.js'
 import { CLAIM_STATUSES, CLAIM_TYPES, PART_TYPES } from './types.js'
 
 /** Request-body validation. Field names follow the kit data exactly — do not rename. */
@@ -42,6 +43,15 @@ export const noteSchema = z.object({
 /** R6 follow-through: the customer's answer to an NCB advisory. */
 export const ncbDecisionSchema = z.object({
   decision: z.enum(['CONTINUE', 'DECLINED']),
+})
+
+/** R3 follow-through: the customer provides missing documents. Accepted types are
+ *  derived from the engine's required-documents table (B1) — one source of truth —
+ *  and the engine re-runs triage afterwards. */
+const KIT_DOCUMENT_TYPES = [...new Set(Object.values(REQUIRED_DOCS).flat())].sort() as [string, ...string[]]
+
+export const documentsSubmitSchema = z.object({
+  documents: z.array(z.enum(KIT_DOCUMENT_TYPES)).min(1).max(KIT_DOCUMENT_TYPES.length),
 })
 
 /** Judged contract body. `now` is optional for the ops Run-SLA button (server stamps IST);

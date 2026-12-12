@@ -484,3 +484,21 @@ What shipped: a flat reverse-chronological feed of every outbox row (recipient c
 Verified end-to-end through the 3002 proxy: fresh reset → empty feed → run-sla → the three rows with correct payloads (CL-0115 ops-lead breach, CL-0113 auto-close, CL-0111 "reminder 2 of 3" — the seed already had 1, caught by hand-checking the seed rather than trusting my test's guess); then filed PC-6's facts → rejection strip lights up with CL-0117 and the customer has exactly one row: the ACK. 96/96 backend tests green; all three frontends typecheck + build clean. Decision #51 logged; committed and pushed.
 
 Still waiting on the human: the PO email for Level 3 (20%), and click-throughs on all three surfaces (:3000, :3001, :3002).
+
+add an option in the customer track screen buttons relating to Still needed from you
+• Garage repair estimate
+• Photos of the damage so tht clicking it gets u[pdated in the databse also is there a databse rubnning ?? as it requires persistence the data
+
+also the inbox  on localhost 3002 showing Could not load the outbox — is the backend running on :8000?
+
+**reply**
+
+Three answers.
+
+The :3002 error was a real bug and you found it — the backend was running the whole time, but my console's request helper fetched bare paths (customer and ops both prefix /api inside their helpers; the console build didn't), so its fetches hit the Vite dev server instead of the backend. Fixed to mirror the other two apps, and this time verified by driving the actual page in a real browser — my earlier check used explicit /api URLs through the proxy, which proved the route but not the app's own fetches (decision #52).
+
+The buttons are in: every missing document in "Still needed from you" (Garage repair estimate, Photos of the damage — whatever that claim type requires) now has an "I've sent this" button. Each click records the document in the database and the engine immediately re-runs triage on the claim's own facts: send one of two and the card shrinks with an updated DOCS_MISSING message; send the last and the claim moves on its own — verified end to end in the browser, a claim went DOCS_PENDING → "Good news — your claim is approved" ₹6,750 in two clicks. Completing documents can also surface the NCB advisory the docs were blocking (R6; verified on PC-7's facts: payout ₹3,300 vs NCB at stake ₹3,825). Partial sends never touch the SLA clock, and re-sending a document already on file does nothing. Backed by POST /api/claims/:claimId/documents, documented in the README, 101 backend tests. The card now renders only while the claim is DOCS_PENDING — a REJECT_RECOMMENDED claim no longer nudges the customer for documents a pending rejection would make irrelevant. (The click-through also exposed a day-one bug: the claim detail endpoints never serialized the holder/vehicle fields, so both detail headers read "undefined · undefined" — fixed once at the source, decision #54.)
+
+Yes, there is a real database: SQLite in a single file, backend/data/claims.db (better-sqlite3, synchronous writes, WAL journal for crash safety). It persists — every claim, document, event and notification lands on disk and survives restarts and reboots; the evidence is the files themselves (claims.db plus its live write-ahead log claims.db-wal, last written at the exact moment of our clicks). The app auto-creates and seeds the file on first boot, tests run against their own throwaway test.db, and the only things that ever wipe it are the deliberate demo reset (POST /api/admin/reset — so evaluators always start from the 13 seed claims) and the practice scorer, which resets before each claim. Heads-up: I ran the scorer as the gate check after this work, so the claims from this session's click-through were wiped by that reset — file fresh ones through the wizard anytime.
+
+Still on you: the PO email for Level 3 (20%), and fresh click-throughs on all three surfaces.

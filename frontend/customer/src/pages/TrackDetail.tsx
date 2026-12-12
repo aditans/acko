@@ -13,6 +13,8 @@ export function TrackDetail() {
   const [loading, setLoading] = useState(true)
   const [deciding, setDeciding] = useState(false)
   const [decisionError, setDecisionError] = useState<string | null>(null)
+  const [sendingDoc, setSendingDoc] = useState<string | null>(null)
+  const [docError, setDocError] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -41,6 +43,23 @@ export function TrackDetail() {
       setDecisionError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.')
     } finally {
       setDeciding(false)
+    }
+  }
+
+  /** R3 follow-through: the customer confirms they've provided a missing document.
+   *  The server records it and re-runs triage; the refreshed claim re-renders the page —
+   *  the last missing document is what moves the claim out of DOCS_PENDING. */
+  async function sendDocument(doc: string) {
+    if (!claim) return
+    setSendingDoc(doc)
+    setDocError(null)
+    try {
+      const updated = await api.submitDocuments(claim.claim_id, [doc])
+      setClaim(updated)
+    } catch (e) {
+      setDocError(e instanceof ApiError ? e.message : 'Something went wrong. Please try again.')
+    } finally {
+      setSendingDoc(null)
     }
   }
 
@@ -137,14 +156,32 @@ export function TrackDetail() {
           </Card>
         )}
 
-      {stillNeeded.length > 0 && (
+      {stillNeeded.length > 0 && claim.status === 'DOCS_PENDING' && (
         <Card className="border-amber-200 bg-amber-50/50">
           <h3 className="font-semibold text-slate-900">Still needed from you</h3>
-          <ul className="mt-2 space-y-1 text-sm text-slate-700">
+          <ul className="mt-2 space-y-2 text-sm text-slate-700">
             {stillNeeded.map((doc) => (
-              <li key={doc}>• {DOC_LABELS[doc] ?? doc}</li>
+              <li key={doc} className="flex items-center justify-between gap-3">
+                <span>• {DOC_LABELS[doc] ?? doc}</span>
+                <button
+                  onClick={() => sendDocument(doc)}
+                  disabled={sendingDoc !== null}
+                  className="shrink-0 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-800 disabled:opacity-50"
+                >
+                  {sendingDoc === doc ? 'Recording…' : "I've sent this"}
+                </button>
+              </li>
             ))}
           </ul>
+          <p className="mt-2 text-xs text-slate-500">
+            Sent the document to your garage or our team? Tap to confirm — the moment every document is in, your claim moves
+            forward on its own.
+          </p>
+          {docError && (
+            <div className="mt-3">
+              <Banner tone="error">{docError}</Banner>
+            </div>
+          )}
         </Card>
       )}
 

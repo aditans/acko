@@ -139,6 +139,10 @@ export const api = {
   /** R6 follow-through: the customer's answer to a No-Claim Bonus advisory. */
   ncbDecision: (claimId: string, decision: 'CONTINUE' | 'DECLINED') =>
     request<ClaimDetail>(`/claims/${encodeURIComponent(claimId)}/ncb-decision`, { method: 'POST', body: JSON.stringify({ decision }) }),
+  /** R3 follow-through: the customer confirms a missing document has been provided.
+   *  The server records it and re-runs triage on the same facts. */
+  submitDocuments: (claimId: string, documents: string[]) =>
+    request<ClaimDetail>(`/claims/${encodeURIComponent(claimId)}/documents`, { method: 'POST', body: JSON.stringify({ documents }) }),
 }
 
 /** Claims this customer filed on this device, newest first (no login in this build). */

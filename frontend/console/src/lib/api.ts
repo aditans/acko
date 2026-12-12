@@ -22,25 +22,30 @@ export interface QueueClaim {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  code: string
+  constructor(status: number, code: string, message: string) {
     super(message)
     this.status = status
+    this.code = code
   }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(API_BASE + path, init)
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`
-    try {
-      const body = (await res.json()) as { error?: { message?: string } }
-      if (body.error?.message) message = body.error.message
-    } catch {
-      // not JSON — keep the fallback message
-    }
-    throw new ApiError(res.status, message)
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}/api${path}`, {
+      headers: { 'Content-Type': 'application/json' },
+      ...init,
+    })
+  } catch {
+    throw new ApiError(0, 'NETWORK', 'Cannot reach ClaimDesk right now. Check your connection and try again.')
   }
-  return (await res.json()) as T
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = (body as { error?: { code?: string; message?: string } }).error
+    throw new ApiError(res.status, err?.code ?? 'UNKNOWN', err?.message ?? 'Something went wrong. Please try again.')
+  }
+  return body as T
 }
 
 export const api = {

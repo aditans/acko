@@ -55,6 +55,8 @@ function titleForEvent(type: string, detail: string): string {
       return 'Automatic assessment'
     case 'NCB_DECISION':
       return 'Your No-Claim Bonus decision'
+    case 'DOCS_SUBMITTED':
+      return 'You sent a document'
     case 'REMINDER_SENT':
       return 'Document reminder sent'
     case 'AUTO_CLOSED':

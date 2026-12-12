@@ -1,6 +1,7 @@
 import { Router } from 'express'
-import { ncbDecisionSchema, newClaimSchema, noteSchema, statusUpdateSchema } from '../schemas.js'
+import { ncbDecisionSchema, newClaimSchema, noteSchema, statusUpdateSchema, documentsSubmitSchema } from '../schemas.js'
 import {
+  addCustomerDocuments,
   addNote,
   applyNcbDecision,
   changeStatus,
@@ -175,6 +176,31 @@ claimsRouter.post('/claims/:claimId/ncb-decision', (request, response) => {
       CLAIM_NOT_FOUND: `No claim ${request.params.claimId}`,
       NCB_NOT_PENDING: 'This claim is not waiting on an NCB decision',
       NCB_ALREADY_DECIDED: 'The customer already answered the NCB advisory on this claim',
+    }
+    response.status(result.code === 'CLAIM_NOT_FOUND' ? 404 : 409).json({
+      error: { code: result.code, message: messages[result.code] },
+    })
+    return
+  }
+  response.json(result.detail)
+})
+
+/** R3 follow-through: the customer provides missing documents. The server records
+ *  them and re-runs triage — completed documents let the claim continue down the
+ *  ladder (R4–R8) on its own facts, and R6 may now fire with its advisory. */
+claimsRouter.post('/claims/:claimId/documents', (request, response) => {
+  const parsed = documentsSubmitSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: { code: 'INVALID_DOCUMENTS', message: 'Body must be { documents: [...] } using the kit document types', details: parsed.error.issues },
+    })
+    return
+  }
+  const result = addCustomerDocuments(request.params.claimId, parsed.data.documents, nowIst())
+  if (!result.ok) {
+    const messages: Record<string, string> = {
+      CLAIM_NOT_FOUND: `No claim ${request.params.claimId}`,
+      DOCS_NOT_PENDING: 'This claim is not waiting for documents',
     }
     response.status(result.code === 'CLAIM_NOT_FOUND' ? 404 : 409).json({
       error: { code: result.code, message: messages[result.code] },
