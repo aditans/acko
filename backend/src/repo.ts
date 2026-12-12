@@ -140,7 +140,8 @@ export function listClaims(filters: ClaimFilters): unknown[] {
 
   const rows = db.prepare(`
     SELECT c.*, p.holder_first_name, p.reg_no, p.make_model, p.city AS policy_city,
-           g.name AS garage_name, g.network AS garage_network
+           g.name AS garage_name, g.network AS garage_network,
+           (SELECT GROUP_CONCAT(flag, ',') FROM claim_flags f WHERE f.claim_id = c.claim_id) AS flags_csv
     FROM claims c
     JOIN policies p ON p.policy_no = c.policy_no
     JOIN garages g ON g.garage_id = c.garage_id
@@ -157,6 +158,7 @@ export function listClaims(filters: ClaimFilters): unknown[] {
     policy_city: row.policy_city,
     garage_name: row.garage_name,
     garage_network: !!row.garage_network,
+    flags: row.flags_csv ? (row.flags_csv as string).split(',') : [],
   }))
 }
 

@@ -202,5 +202,30 @@ Next: Phase 3 — the customer app (localhost:3000). The flow for someone on the
 Want me to build it?
 
 
-5.
+5.can u please push to git after every prompt for progress check
+
+**reply**
+
+End-to-end works: lookup → file (auto-ID CL-0117, server-stamped IST time) → reset, all through port 3000's proxy. Logging decisions and pushing:
+
+Phase 3 shipped and pushed (ebd7752..ce3755f). ✅
+
+Customer app (localhost:3000) — what you can click through right now
+Home — calm two-action landing (File / Track), reassurance strip, and "your recent claims on this device" chips (localStorage, since there's no login in this build).
+
+File a claim — a 5-step wizard built for someone having a bad day:
+
+Policy — two forgiving fields → verified card showing car, IDV, zero-dep, NCB (with "Not your policy?" escape)
+Incident — claim-type cards, date capped at today (IST), one-liner description
+Garage — defaults to the policyholder's city, green Cashless vs amber Pay & get reimbursed badges
+Docs & estimate — checklist of only the docs their claim type needs; estimate line editor (item / material / ₹); theft claims skip the editor and auto-attach the IDV line with an explainer
+Review → file → success screen with a big claim number + "Track this claim"
+Track — claim number lookup with a helpful 404 ("check the number…"), status timeline, "what happens next" card for every status, "still needed from you" list (computed client-side, display-only), approved-amount hero card, and an "updates we sent you" outbox view.
+
+Backend enabler: customer filings omit claim_id/reported_at — server generates the next CL- number and IST stamp (verified live: filed through port 3000's proxy → CL-0117). 22/22 backend tests still green, both apps typecheck clean.
+
+Every step is logged in DECISION_LOG.md (#28–31), and all code is on GitHub.
+
+
+6.please proceed but can u define more what your phase 4 is going to perform
 

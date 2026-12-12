@@ -112,6 +112,10 @@ describe('ops queue + detail', () => {
     db.prepare('INSERT INTO claim_flags (claim_id, flag) VALUES (?, ?)').run('CL-0115', 'DUPLICATE_SUSPECTED')
     const flagged = await get('/api/claims?flag=DUPLICATE_SUSPECTED')
     expect(flagged.json.claims.map((c: any) => c.claim_id)).toContain('CL-0115')
+    const row = flagged.json.claims.find((c: any) => c.claim_id === 'CL-0115')
+    expect(row.flags).toEqual(['DUPLICATE_SUSPECTED'])
+    const unflagged = await get('/api/claims?status=MANUAL_REVIEW')
+    expect(unflagged.json.claims.find((c: any) => c.claim_id === 'PC-1').flags).toEqual([])
   })
 
   it('returns full claim detail: policy, garage, documents, estimate, empty history for seeds', async () => {
