@@ -1,0 +1,37 @@
+import { z } from 'zod'
+import { CLAIM_STATUSES, CLAIM_TYPES, PART_TYPES } from './types.js'
+
+/** Request-body validation. Field names follow the kit data exactly — do not rename. */
+
+export const estimateLineSchema = z.object({
+  item: z.string().min(1),
+  part_type: z.enum(PART_TYPES),
+  amount_inr: z.number().int().min(0),
+})
+
+export const newClaimSchema = z.object({
+  claim_id: z.string().min(1),
+  policy_no: z.string().min(1),
+  claim_type: z.enum(CLAIM_TYPES),
+  incident_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'incident_date must be YYYY-MM-DD'),
+  reported_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/, 'reported_at must be YYYY-MM-DDTHH:mm:ss (IST, no suffix)'),
+  garage_id: z.string().min(1),
+  description: z.string().max(4000).default(''),
+  declarations: z.object({
+    driver_had_valid_licence: z.boolean(),
+    alcohol_involved: z.boolean(),
+    commercial_use: z.boolean(),
+    cause: z.string().min(1).max(200),
+  }),
+  documents_submitted: z.array(z.string().min(1).max(50)).max(50).default([]),
+  estimate: z.array(estimateLineSchema).max(200).default([]),
+})
+
+export const statusUpdateSchema = z.object({
+  status: z.enum(CLAIM_STATUSES),
+  note: z.string().max(2000).optional(),
+})
+
+export const noteSchema = z.object({
+  note: z.string().min(1).max(2000),
+})

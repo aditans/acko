@@ -1,6 +1,8 @@
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { adminRouter } from './routes/admin.js'
+import { claimsRouter } from './routes/claims.js'
+import { directoryRouter } from './routes/directory.js'
 import { seedIfEmpty } from './seed.js'
 
 const app = express()
@@ -10,6 +12,8 @@ app.use(express.json())
 seedIfEmpty()
 
 app.use('/api', adminRouter)
+app.use('/api', claimsRouter)
+app.use('/api', directoryRouter)
 
 const healthSchema = z.object({
   status: z.enum(['healthy', 'degraded']),
