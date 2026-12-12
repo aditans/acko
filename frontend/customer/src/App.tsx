@@ -1,6 +1,7 @@
 import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom'
 import { Home } from './pages/Home'
 import { FileClaim } from './pages/FileClaim'
+import { ClaimAssistantStub } from './pages/ClaimAssistantStub'
 import { Track } from './pages/Track'
 import { TrackDetail } from './pages/TrackDetail'
 
@@ -28,6 +29,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/file" element={<FileClaim />} />
+            <Route path="/assistant" element={<ClaimAssistantStub />} />
             <Route path="/track" element={<Track />} />
             <Route path="/track/:claimId" element={<TrackDetail />} />
             <Route path="*" element={<Navigate to="/" replace />} />

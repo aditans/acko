@@ -29,6 +29,15 @@ export function Home() {
             <p className="mt-4 text-sm font-semibold text-sky-700 group-hover:underline">Check status →</p>
           </Card>
         </Link>
+        <Link to="/assistant" className="group sm:col-span-2">
+          <Card className="flex items-center justify-between gap-4 transition group-hover:border-sky-300 group-hover:shadow-md">
+            <div>
+              <p className="text-base font-semibold text-slate-900">Claim by conversation</p>
+              <p className="mt-1 text-sm text-slate-500">A natural-language filing assistant is planned after evaluation.</p>
+            </div>
+            <span className="shrink-0 text-sm font-semibold text-sky-700 group-hover:underline">Preview stub →</span>
+          </Card>
+        </Link>
       </div>
 
       {recents.length > 0 && (
