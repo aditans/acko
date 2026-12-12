@@ -1,5 +1,8 @@
 import { db } from './db.js'
 import type { NewClaim } from './types.js'
+import { evaluateNewClaim, type EngineDecision, type EnginePolicy } from './engine/index.js'
+import { evaluateSla } from './engine/sla.js'
+import { filingNotifications } from './engine/notifications.js'
 
 /** Claim data access. All writes go through here so events/notifications stay consistent. */
 
@@ -31,14 +34,16 @@ export function garageExists(garageId: string): boolean {
   return !!db.prepare('SELECT 1 FROM garages WHERE garage_id = ?').get(garageId)
 }
 
-/** Inserts the claim with its documents and estimate lines, logs the FILED event and the B4 ACK. */
-export function createClaim(claim: NewClaim, status: string, at: string): void {
+/** Inserts the claim with documents, estimate lines, flags, the FILED + TRIAGED events
+ *  and the B4 outbox rows (ACK first, then whatever the outcome triggers). One transaction. */
+export function createClaim(claim: NewClaim, decision: EngineDecision, at: string): void {
   const insert = db.transaction(() => {
     db.prepare(`
       INSERT INTO claims (claim_id, policy_no, claim_type, incident_date, reported_at, garage_id,
                           description, driver_had_valid_licence, alcohol_involved, commercial_use, cause,
-                          status, status_updated_at, reminders_sent, last_reminder_at, approved_amount_inr)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL)
+                          status, status_updated_at, reminders_sent, last_reminder_at,
+                          approved_amount_inr, estimated_payable_inr)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
     `).run(
       claim.claim_id,
       claim.policy_no,
@@ -51,18 +56,61 @@ export function createClaim(claim: NewClaim, status: string, at: string): void {
       claim.declarations.alcohol_involved ? 1 : 0,
       claim.declarations.commercial_use ? 1 : 0,
       claim.declarations.cause,
-      status,
+      decision.status,
       at,
+      // A fast-track approval carries the amount now (mirrors the seed convention on CL-0104/CL-0110).
+      decision.status === 'FAST_TRACK_APPROVED' ? decision.estimatedPayableInr : null,
+      decision.estimatedPayableInr,
     )
     const insertDoc = db.prepare('INSERT OR IGNORE INTO claim_documents (claim_id, doc_type) VALUES (?, ?)')
     for (const doc of claim.documents_submitted) insertDoc.run(claim.claim_id, doc)
     const insertLine = db.prepare('INSERT INTO claim_estimate_lines (claim_id, item, part_type, amount_inr) VALUES (?, ?, ?, ?)')
     for (const line of claim.estimate) insertLine.run(claim.claim_id, line.item, line.part_type, line.amount_inr)
+    const insertFlag = db.prepare('INSERT OR IGNORE INTO claim_flags (claim_id, flag) VALUES (?, ?)')
+    for (const flag of decision.flags) insertFlag.run(claim.claim_id, flag)
 
     addEvent(claim.claim_id, at, 'customer', 'FILED', `Claim filed (${claim.claim_type})`)
+    addEvent(claim.claim_id, at, 'system', 'TRIAGED', decision.reason)
     addNotification(claim.claim_id, 'customer', 'ACK', { claim_id: claim.claim_id }, at)
+    for (const n of decision.notifications) {
+      addNotification(claim.claim_id, 'customer', n.template, n.payload, at)
+    }
   })
   insert()
+}
+
+// ---------------------------------------------------------------------------
+// Engine data access: every DB read the pure engine needs, gathered here.
+// ---------------------------------------------------------------------------
+
+export function getPolicyForEngine(policyNo: string): EnginePolicy | null {
+  const row = db.prepare('SELECT * FROM policies WHERE policy_no = ?').get(policyNo) as any | undefined
+  if (!row) return null
+  return {
+    policy_no: row.policy_no,
+    first_registration_date: row.first_registration_date,
+    idv_inr: row.idv_inr,
+    start_date: row.start_date,
+    end_date: row.end_date,
+    zero_dep_addon: !!row.zero_dep_addon,
+    ncb_percent: row.ncb_percent,
+    base_od_premium_inr: row.base_od_premium_inr,
+  }
+}
+
+export function getGarageForEngine(garageId: string): { network: boolean } | null {
+  const row = db.prepare('SELECT network FROM garages WHERE garage_id = ?').get(garageId) as { network: number } | undefined
+  return row ? { network: !!row.network } : null
+}
+
+/** Every other claim on this policy (any status) — feeds DUPLICATE_SUSPECTED and the M-5 count. */
+export function getPriorClaimsOnPolicy(policyNo: string, excludeClaimId?: string): { claim_id: string; incident_date: string; status: string }[] {
+  if (excludeClaimId) {
+    return db
+      .prepare('SELECT claim_id, incident_date, status FROM claims WHERE policy_no = ? AND claim_id != ?')
+      .all(policyNo, excludeClaimId) as any[]
+  }
+  return db.prepare('SELECT claim_id, incident_date, status FROM claims WHERE policy_no = ?').all(policyNo) as any[]
 }
 
 export interface ClaimFilters {
@@ -223,6 +271,10 @@ export function getClaimDetail(claimId: string): unknown | null {
   const flags = (db.prepare('SELECT flag FROM claim_flags WHERE claim_id = ? ORDER BY flag').all(claimId) as { flag: string }[]).map((f) => f.flag)
   const events = db.prepare('SELECT id, at, actor, type, detail FROM claim_events WHERE claim_id = ? ORDER BY id DESC').all(claimId)
   const notifications = db.prepare('SELECT id, to_role, template, payload, created_at FROM notifications WHERE claim_id = ? ORDER BY id DESC').all(claimId)
+  // The latest TRIAGED event is the engine's current word on this claim (a re-triage supersedes it).
+  const triaged = db
+    .prepare("SELECT at, detail FROM claim_events WHERE claim_id = ? AND type = 'TRIAGED' ORDER BY id DESC LIMIT 1")
+    .get(claimId) as { at: string; detail: string } | undefined
 
   return {
     ...serializeClaimRow(row),
@@ -233,6 +285,7 @@ export function getClaimDetail(claimId: string): unknown | null {
     flags,
     events,
     notifications,
+    engine_decision: triaged ? { reason: triaged.detail, at: triaged.at } : null,
   }
 }
 
@@ -266,4 +319,145 @@ export function addNote(claimId: string, note: string, at: string): unknown | nu
   if (!claim) return null
   addEvent(claimId, at, 'ops', 'NOTE_ADDED', note)
   return getClaimDetail(claimId)
+}
+
+// ---------------------------------------------------------------------------
+// B5: the SLA job. Decisions come from the pure engine; writes happen here.
+// ---------------------------------------------------------------------------
+
+/** Runs S1/S2/S3 over every DOCS_PENDING / MANUAL_REVIEW / SENIOR_REVIEW claim against `now`. */
+export function runSla(now: string): { claim_id: string; action: string }[] {
+  const rows = db
+    .prepare(`
+      SELECT claim_id, status, status_updated_at, reminders_sent, last_reminder_at
+      FROM claims
+      WHERE status IN ('DOCS_PENDING', 'MANUAL_REVIEW', 'SENIOR_REVIEW')
+      ORDER BY claim_id
+    `)
+    .all() as any[]
+
+  const actions: { claim_id: string; action: string }[] = []
+  for (const row of rows) {
+    const outcome = evaluateSla(
+      {
+        claim_id: row.claim_id,
+        status: row.status,
+        status_updated_at: row.status_updated_at,
+        reminders_sent: row.reminders_sent,
+        last_reminder_at: row.last_reminder_at,
+      },
+      now,
+    )
+    if (!outcome) continue
+
+    const apply = db.transaction(() => {
+      if (outcome.action === 'REMINDER_SENT') {
+        // S1: a reminder is not a status change — status_updated_at stays untouched (decision #19).
+        db.prepare('UPDATE claims SET reminders_sent = reminders_sent + 1, last_reminder_at = ? WHERE claim_id = ?').run(now, row.claim_id)
+        addNotification(row.claim_id, 'customer', 'REMINDER', { claim_id: row.claim_id, reminders_sent: row.reminders_sent + 1 }, now)
+      } else if (outcome.action === 'AUTO_CLOSED') {
+        db.prepare("UPDATE claims SET status = 'AUTO_CLOSED', status_updated_at = ? WHERE claim_id = ?").run(now, row.claim_id)
+        addNotification(row.claim_id, 'customer', 'AUTO_CLOSED', { claim_id: row.claim_id }, now)
+      } else if (outcome.action === 'SLA_BREACH') {
+        // Fires on every run while the condition holds (decision #20); idempotence comes from humans acting.
+        addNotification(row.claim_id, 'ops_lead', 'SLA_BREACH', { claim_id: row.claim_id, status: row.status }, now)
+      }
+      addEvent(row.claim_id, now, 'system', outcome.action, outcome.detail)
+    })
+    apply()
+    actions.push({ claim_id: outcome.claim_id, action: outcome.action })
+  }
+
+  return actions
+}
+
+// ---------------------------------------------------------------------------
+// R6 follow-through (PO-confirmed): the customer's Continue / Decline call.
+// ---------------------------------------------------------------------------
+
+export type NcbDecisionResult =
+  | { ok: true; detail: unknown }
+  | { ok: false; code: 'CLAIM_NOT_FOUND' | 'NCB_NOT_PENDING' | 'NCB_ALREADY_DECIDED' }
+
+/** Records the customer's NCB decision. Continue re-runs triage with R6 skipped;
+ *  Decline withdraws the claim (decision #7). */
+export function applyNcbDecision(claimId: string, decision: 'CONTINUE' | 'DECLINED', at: string): NcbDecisionResult {
+  const row = db.prepare('SELECT claim_id, policy_no, status, ncb_decision FROM claims WHERE claim_id = ?').get(claimId) as
+    | { claim_id: string; policy_no: string; status: string; ncb_decision: string | null }
+    | undefined
+  if (!row) return { ok: false, code: 'CLAIM_NOT_FOUND' }
+  // The most precise error wins: an already-answered advisory is reported as such,
+  // even though the claim has also moved on from CUSTOMER_CONFIRMATION_PENDING.
+  if (row.ncb_decision) return { ok: false, code: 'NCB_ALREADY_DECIDED' }
+  if (row.status !== 'CUSTOMER_CONFIRMATION_PENDING') return { ok: false, code: 'NCB_NOT_PENDING' }
+
+  if (decision === 'DECLINED') {
+    const apply = db.transaction(() => {
+      db.prepare("UPDATE claims SET ncb_decision = 'DECLINED', ncb_decision_at = ?, status = 'WITHDRAWN', status_updated_at = ? WHERE claim_id = ?").run(at, at, claimId)
+      addEvent(claimId, at, 'customer', 'NCB_DECISION', 'Customer declined the advisory — claim withdrawn to protect the No-Claim Bonus')
+    })
+    apply()
+    return { ok: true, detail: getClaimDetail(claimId) }
+  }
+
+  // CONTINUE: re-run the engine on the same facts with R6 treated as acknowledged.
+  const policy = getPolicyForEngine(row.policy_no)
+  const claim = db
+    .prepare(`
+      SELECT c.claim_type, c.incident_date, c.reported_at, c.description,
+             c.driver_had_valid_licence, c.alcohol_involved, c.commercial_use, c.cause
+      FROM claims c WHERE c.claim_id = ?
+    `)
+    .get(claimId) as any
+  const garage = db.prepare('SELECT network FROM garages g JOIN claims c ON c.garage_id = g.garage_id WHERE c.claim_id = ?').get(claimId) as
+    | { network: number }
+    | undefined
+  if (!policy || !claim || !garage) return { ok: false, code: 'CLAIM_NOT_FOUND' }
+
+  const redecision = evaluateNewClaim({
+    claim: {
+      claim_type: claim.claim_type,
+      incident_date: claim.incident_date,
+      reported_at: claim.reported_at,
+      declarations: {
+        driver_had_valid_licence: !!claim.driver_had_valid_licence,
+        alcohol_involved: !!claim.alcohol_involved,
+        commercial_use: !!claim.commercial_use,
+        cause: claim.cause,
+      },
+      documents_submitted: (db.prepare('SELECT doc_type FROM claim_documents WHERE claim_id = ?').all(claimId) as { doc_type: string }[]).map((d) => d.doc_type),
+      estimate: db.prepare('SELECT item, part_type, amount_inr FROM claim_estimate_lines WHERE claim_id = ? ORDER BY id').all(claimId) as any[],
+    },
+    policy,
+    garage: { network: !!garage.network },
+    priorClaimsOnPolicy: getPriorClaimsOnPolicy(row.policy_no, claimId),
+    skipR6: true,
+  })
+
+  const apply = db.transaction(() => {
+    db.prepare(`
+      UPDATE claims
+      SET ncb_decision = 'CONTINUE', ncb_decision_at = ?, status = ?, status_updated_at = ?,
+          estimated_payable_inr = ?, approved_amount_inr = ?
+      WHERE claim_id = ?
+    `).run(
+      at,
+      redecision.status,
+      at,
+      redecision.estimatedPayableInr,
+      redecision.status === 'FAST_TRACK_APPROVED' ? redecision.estimatedPayableInr : null,
+      claimId,
+    )
+    addEvent(claimId, at, 'customer', 'NCB_DECISION', 'Customer chose to continue despite the NCB advisory')
+    addEvent(claimId, at, 'system', 'TRIAGED', `${redecision.reason} (R6 advisory acknowledged)`)
+    for (const n of filingNotifications(redecision.status, {
+      missingDocuments: redecision.missingDocuments,
+      estimatedPayableInr: redecision.estimatedPayableInr,
+      ncbAtStakeInr: redecision.ncbAtStakeInr,
+    })) {
+      addNotification(claimId, 'customer', n.template, n.payload, at)
+    }
+  })
+  apply()
+  return { ok: true, detail: getClaimDetail(claimId) }
 }

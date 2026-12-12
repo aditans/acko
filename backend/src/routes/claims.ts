@@ -1,18 +1,21 @@
 import { Router } from 'express'
-import { newClaimSchema, noteSchema, statusUpdateSchema } from '../schemas.js'
+import { ncbDecisionSchema, newClaimSchema, noteSchema, statusUpdateSchema } from '../schemas.js'
 import {
   addNote,
+  applyNcbDecision,
   changeStatus,
   claimExists,
   createClaim,
-  garageExists,
   getClaimDetail,
+  getGarageForEngine,
+  getPolicyForEngine,
+  getPriorClaimsOnPolicy,
   listClaims,
-  policyExists,
   queueSummary,
 } from '../repo.js'
 import { nowIst } from '../util/time.js'
 import { db } from '../db.js'
+import { evaluateNewClaim } from '../engine/index.js'
 import type { NewClaim } from '../types.js'
 
 export const claimsRouter = Router()
@@ -29,9 +32,9 @@ function nextClaimId(): string {
 }
 
 /**
- * Judged contract endpoint. Files a claim and returns the triage result.
- * Level 1: claims land in MANUAL_REVIEW with estimated_payable_inr 0 — the rules engine
- * (Phase 5) replaces the placeholder status/payout while keeping this response shape.
+ * Judged contract endpoint. Files a claim, runs the Level 2 engine (payout,
+ * B1 docs, B2 flags, R1-R8 triage, B4 outbox) and returns the decision.
+ * The engine is pure; all DB reads happen here and get passed in.
  */
 claimsRouter.post('/claims', (request, response) => {
   const parsed = newClaimSchema.safeParse(request.body)
@@ -43,11 +46,13 @@ claimsRouter.post('/claims', (request, response) => {
   }
   const claim = parsed.data as NewClaim
 
-  if (!policyExists(claim.policy_no)) {
+  const policy = getPolicyForEngine(claim.policy_no)
+  if (!policy) {
     response.status(400).json({ error: { code: 'POLICY_NOT_FOUND', message: `No policy ${claim.policy_no}` } })
     return
   }
-  if (!garageExists(claim.garage_id)) {
+  const garage = getGarageForEngine(claim.garage_id)
+  if (!garage) {
     response.status(400).json({ error: { code: 'GARAGE_NOT_FOUND', message: `No garage ${claim.garage_id}` } })
     return
   }
@@ -66,15 +71,21 @@ claimsRouter.post('/claims', (request, response) => {
   }
 
   const filed: NewClaim = { ...claim, claim_id: claimId, reported_at: claim.reported_at ?? nowIst() }
-  createClaim(filed, 'MANUAL_REVIEW', nowIst())
+
+  // Prior claims are read *before* the insert so the new claim never counts as its
+  // own duplicate and is not yet an "approved claim" for the M-5 zero-dep limit.
+  const priorClaims = getPriorClaimsOnPolicy(filed.policy_no)
+  const decision = evaluateNewClaim({ claim: filed, policy, garage, priorClaimsOnPolicy: priorClaims })
+
+  createClaim(filed, decision, nowIst())
 
   response.status(201).json({
     claim_id: filed.claim_id,
-    status: 'MANUAL_REVIEW',
-    flags: [],
-    estimated_payable_inr: 0,
-    missing_documents: [],
-    notifications: ['ACK'],
+    status: decision.status,
+    flags: decision.flags,
+    estimated_payable_inr: decision.estimatedPayableInr,
+    missing_documents: decision.missingDocuments,
+    notifications: ['ACK', ...decision.notifications.map((n) => n.template)],
   })
 })
 
@@ -139,4 +150,29 @@ claimsRouter.post('/claims/:claimId/notes', (request, response) => {
     return
   }
   response.status(201).json(detail)
+})
+
+/** R6 follow-through (PO-confirmed): the customer's Continue / Decline on an NCB advisory.
+ *  Continue re-runs triage with R6 acknowledged; Decline withdraws the claim. */
+claimsRouter.post('/claims/:claimId/ncb-decision', (request, response) => {
+  const parsed = ncbDecisionSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({
+      error: { code: 'INVALID_NCB_DECISION', message: 'Body must be { decision: "CONTINUE" | "DECLINED" }', details: parsed.error.issues },
+    })
+    return
+  }
+  const result = applyNcbDecision(request.params.claimId, parsed.data.decision, nowIst())
+  if (!result.ok) {
+    const messages: Record<string, string> = {
+      CLAIM_NOT_FOUND: `No claim ${request.params.claimId}`,
+      NCB_NOT_PENDING: 'This claim is not waiting on an NCB decision',
+      NCB_ALREADY_DECIDED: 'The customer already answered the NCB advisory on this claim',
+    }
+    response.status(result.code === 'CLAIM_NOT_FOUND' ? 404 : 409).json({
+      error: { code: result.code, message: messages[result.code] },
+    })
+    return
+  }
+  response.json(result.detail)
 })

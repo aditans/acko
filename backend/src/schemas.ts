@@ -38,3 +38,14 @@ export const statusUpdateSchema = z.object({
 export const noteSchema = z.object({
   note: z.string().min(1).max(2000),
 })
+
+/** R6 follow-through: the customer's answer to an NCB advisory. */
+export const ncbDecisionSchema = z.object({
+  decision: z.enum(['CONTINUE', 'DECLINED']),
+})
+
+/** Judged contract body. `now` is optional for the ops Run-SLA button (server stamps IST);
+ *  the judges' script always sends it, so the contract stays exact. */
+export const runSlaSchema = z.object({
+  now: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/, 'now must be YYYY-MM-DDTHH:mm:ss (IST, no suffix)').optional(),
+})

@@ -50,17 +50,18 @@ async function get(pathname: string): Promise<{ status: number; json: any }> {
   return { status: res.status, json: (await res.json()) as any }
 }
 
-describe('POST /api/claims (filing)', () => {
-  it('files a claim, records documents/lines, logs FILED and an ACK notification', async () => {
+describe('POST /api/claims (filing + Level 2 engine)', () => {
+  it('files a claim, records documents/lines, logs FILED + TRIAGED, writes ACK + APPROVED to the outbox', async () => {
     const res = await post('/api/claims', pc1)
     expect(res.status).toBe(201)
+    // The engine's hand-traced PC-1 expectation (practice_expected.json).
     expect(res.json).toEqual({
       claim_id: 'PC-1',
-      status: 'MANUAL_REVIEW',
+      status: 'FAST_TRACK_APPROVED',
       flags: [],
-      estimated_payable_inr: 0,
+      estimated_payable_inr: 6750,
       missing_documents: [],
-      notifications: ['ACK'],
+      notifications: ['ACK', 'APPROVED'],
     })
 
     const docs = (db.prepare('SELECT doc_type FROM claim_documents WHERE claim_id = ? ORDER BY doc_type').all('PC-1') as any[]).map((d) => d.doc_type)
@@ -71,6 +72,14 @@ describe('POST /api/claims (filing)', () => {
     expect(event).toMatchObject({ type: 'FILED', actor: 'customer' })
     const ack = db.prepare("SELECT template FROM notifications WHERE claim_id = ? AND template = 'ACK'").get('PC-1') as any
     expect(ack).toBeDefined()
+    // The engine shows its work: a TRIAGED event with the one-line reason, and the
+    // fast-track amount lands in approved_amount_inr (matches the seed convention).
+    const triaged = db.prepare("SELECT detail FROM claim_events WHERE claim_id = ? AND type = 'TRIAGED'").get('PC-1') as any
+    expect(triaged.detail).toMatch(/^R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track$/)
+    const stored = db.prepare('SELECT status, approved_amount_inr, estimated_payable_inr FROM claims WHERE claim_id = ?').get('PC-1') as any
+    expect(stored).toMatchObject({ status: 'FAST_TRACK_APPROVED', approved_amount_inr: 6750, estimated_payable_inr: 6750 })
+    const approvedNotif = db.prepare("SELECT template FROM notifications WHERE claim_id = ? AND template = 'APPROVED'").get('PC-1') as any
+    expect(approvedNotif).toBeDefined()
   })
 
   it('rejects an invalid body with 400', async () => {
@@ -101,8 +110,8 @@ describe('POST /api/claims (filing)', () => {
 
 describe('ops queue + detail', () => {
   it('filters by status and free-text search', async () => {
-    const manual = await get('/api/claims?status=MANUAL_REVIEW')
-    expect(manual.json.claims.some((c: any) => c.claim_id === 'PC-1')).toBe(true)
+    const fastTrack = await get('/api/claims?status=FAST_TRACK_APPROVED')
+    expect(fastTrack.json.claims.some((c: any) => c.claim_id === 'PC-1')).toBe(true)
     const search = await get('/api/claims?q=CL-0116')
     expect(search.json.claims).toHaveLength(1)
     expect(search.json.claims[0].reg_no).toBe('KA-03-LM-4321')
@@ -114,7 +123,7 @@ describe('ops queue + detail', () => {
     expect(flagged.json.claims.map((c: any) => c.claim_id)).toContain('CL-0115')
     const row = flagged.json.claims.find((c: any) => c.claim_id === 'CL-0115')
     expect(row.flags).toEqual(['DUPLICATE_SUSPECTED'])
-    const unflagged = await get('/api/claims?status=MANUAL_REVIEW')
+    const unflagged = await get('/api/claims?status=FAST_TRACK_APPROVED')
     expect(unflagged.json.claims.find((c: any) => c.claim_id === 'PC-1').flags).toEqual([])
   })
 
