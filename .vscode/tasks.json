@@ -1,0 +1,121 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "type": "shell",
+            "label": "acko-api: npm install",
+            "command": "npm install",
+            "options": {
+                "cwd": "${workspaceFolder}/backend"
+            },
+            "runOptions": {
+                "instanceLimit": 1,
+                "instancePolicy": "silent"
+            },
+            "problemMatcher": []
+        },
+        {
+            "type": "shell",
+            "label": "acko-api: npm clean",
+            "command": "npm run clean",
+            "options": {
+                "cwd": "${workspaceFolder}/backend"
+            },
+            "dependsOn": "acko-api: npm install",
+            "runOptions": {
+                "instanceLimit": 1,
+                "instancePolicy": "silent"
+            },
+            "problemMatcher": []
+        },
+        {
+            "type": "shell",
+            "label": "acko-api: npm watch",
+            "command": "npm run watch",
+            "options": {
+                "cwd": "${workspaceFolder}/backend"
+            },
+            "dependsOn": "acko-api: npm clean",
+            "isBackground": true,
+            "runOptions": {
+                "instanceLimit": 1,
+                "instancePolicy": "silent"
+            },
+            "problemMatcher": "$tsc-watch"
+        },
+        {
+            "type": "shell",
+            "label": "acko-api: npm build",
+            "command": "npm run build",
+            "options": {
+                "cwd": "${workspaceFolder}/backend"
+            },
+            "runOptions": {
+                "instanceLimit": 1,
+                "instancePolicy": "silent"
+            },
+            "problemMatcher": "$tsc"
+        },
+        {
+            "type": "shell",
+            "label": "acko-api: start",
+            "command": "node --inspect=9229 dist/app.js",
+            "options": {
+                "cwd": "${workspaceFolder}/backend"
+            },
+            "dependsOn": "acko-api: npm watch",
+            "isBackground": true,
+            "runOptions": {
+                "instanceLimit": 1,
+                "instancePolicy": "silent"
+            },
+            "problemMatcher": {
+                "owner": "acko-api",
+                "pattern": {
+                    "regexp": "^$"
+                },
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": "Debugger listening on",
+                    "endsPattern": "Acko API listening on http://localhost:3001"
+                }
+            }
+        },
+        {
+            "type": "shell",
+            "label": "acko-frontend: dev",
+            "command": "npm run dev -- --port 5173 --strictPort",
+            "options": {
+                "cwd": "${workspaceFolder}/frontend"
+            },
+            "isBackground": true,
+            "runOptions": {
+                "instanceLimit": 1,
+                "instancePolicy": "silent"
+            },
+            "problemMatcher": {
+                "owner": "vite",
+                "pattern": {
+                    "regexp": "^$"
+                },
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": "VITE",
+                    "endsPattern": "Local:"
+                }
+            }
+        },
+        {
+            "label": "debug all services: start",
+            "dependsOn": [
+                "acko-api: start",
+                "acko-frontend: dev"
+            ],
+            "dependsOrder": "sequence",
+            "runOptions": {
+                "instanceLimit": 1,
+                "instancePolicy": "silent"
+            }
+        }
+    ]
+}

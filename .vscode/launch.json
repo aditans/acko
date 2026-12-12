@@ -1,0 +1,36 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Acko API (debug)",
+            "type": "node",
+            "request": "attach",
+            "address": "127.0.0.1",
+            "port": 9229,
+            "restart": true,
+            "outFiles": [
+                "${workspaceFolder}/backend/dist/**/*.js"
+            ],
+            "preLaunchTask": "acko-api: start"
+        },
+        {
+            "name": "Acko Frontend (debug)",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:5173",
+            "webRoot": "${workspaceFolder}/frontend",
+            "preLaunchTask": "acko-frontend: dev"
+        }
+    ],
+    "compounds": [
+        {
+            "name": "Debug All Services",
+            "configurations": [
+                "Acko API (debug)",
+                "Acko Frontend (debug)"
+            ],
+            "preLaunchTask": "debug all services: start",
+            "stopAll": true
+        }
+    ]
+}

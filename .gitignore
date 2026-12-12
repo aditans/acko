@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+.env.local
+backend/local.settings.json
+coverage/
+*.log
