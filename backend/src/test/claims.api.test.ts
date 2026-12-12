@@ -118,6 +118,20 @@ describe('ops queue + detail', () => {
     expect(unflagged.json.claims.find((c: any) => c.claim_id === 'PC-1').flags).toEqual([])
   })
 
+  it('filters by a multi-status group (closed = REJECTED, AUTO_CLOSED, WITHDRAWN)', async () => {
+    await patch('/api/claims/CL-0113/status', { status: 'AUTO_CLOSED', note: '3 reminders, 15 days elapsed' })
+    const closed = await get('/api/claims?status=REJECTED,AUTO_CLOSED,WITHDRAWN')
+    const ids = closed.json.claims.map((c: any) => c.claim_id).sort()
+    expect(ids).toEqual(['CL-0105', 'CL-0113'])
+  })
+
+  it('summarises the whole queue independent of filters', async () => {
+    seedDatabase() // deterministic baseline; earlier tests in this file filed/mutated claims
+    const summary = await get('/api/claims/summary')
+    expect(summary.json).toEqual({ needs_action: 2, docs_pending: 4, closed: 1, approved: 6, total: 13 })
+    seedDatabase() // leave later suites a clean state
+  })
+
   it('returns full claim detail: policy, garage, documents, estimate, empty history for seeds', async () => {
     const res = await get('/api/claims/CL-0116')
     expect(res.status).toBe(200)

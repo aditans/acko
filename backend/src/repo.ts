@@ -66,6 +66,7 @@ export function createClaim(claim: NewClaim, status: string, at: string): void {
 }
 
 export interface ClaimFilters {
+  /** Single status or comma-separated group, e.g. "REJECTED,AUTO_CLOSED,WITHDRAWN". */
   status?: string
   policy_no?: string
   claim_type?: string
@@ -113,8 +114,14 @@ export function listClaims(filters: ClaimFilters): unknown[] {
   const params: unknown[] = []
 
   if (filters.status) {
-    where.push('c.status = ?')
-    params.push(filters.status)
+    const statuses = filters.status.split(',').map((s) => s.trim()).filter(Boolean)
+    if (statuses.length === 1) {
+      where.push('c.status = ?')
+      params.push(statuses[0])
+    } else if (statuses.length > 1) {
+      where.push(`c.status IN (${statuses.map(() => '?').join(', ')})`)
+      params.push(...statuses)
+    }
   }
   if (filters.policy_no) {
     where.push('c.policy_no = ?')
@@ -162,8 +169,26 @@ export function listClaims(filters: ClaimFilters): unknown[] {
   }))
 }
 
-export function serializePolicy(row: any) {
+/** Queue-wide counts for the stat chips — always over the whole queue, never the filtered view. */
+export function queueSummary(): { needs_action: number; docs_pending: number; closed: number; approved: number; total: number } {
+  const rows = db.prepare('SELECT status, COUNT(*) AS n FROM claims GROUP BY status').all() as { status: string; n: number }[]
+  const by: Record<string, number> = {}
+  let total = 0
+  for (const row of rows) {
+    by[row.status] = row.n
+    total += row.n
+  }
   return {
+    needs_action:
+      (by.MANUAL_REVIEW ?? 0) + (by.SENIOR_REVIEW ?? 0) + (by.REJECT_RECOMMENDED ?? 0) + (by.CUSTOMER_CONFIRMATION_PENDING ?? 0),
+    docs_pending: by.DOCS_PENDING ?? 0,
+    closed: (by.AUTO_CLOSED ?? 0) + (by.REJECTED ?? 0) + (by.WITHDRAWN ?? 0),
+    approved: (by.FAST_TRACK_APPROVED ?? 0) + (by.APPROVED ?? 0) + (by.SETTLED ?? 0),
+    total,
+  }
+}
+
+export function serializePolicy(row: any) {  return {
     policy_no: row.policy_no,
     holder_first_name: row.holder_first_name,
     city: row.city,

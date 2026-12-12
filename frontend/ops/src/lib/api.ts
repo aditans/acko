@@ -109,6 +109,8 @@ export const api = {
     const qs = params.toString()
     return request<{ claims: ClaimQueueItem[] }>(`/claims${qs ? `?${qs}` : ''}`)
   },
+  summary: () =>
+    request<{ needs_action: number; docs_pending: number; closed: number; approved: number; total: number }>('/claims/summary'),
   claim: (id: string) => request<ClaimDetail>(`/claims/${encodeURIComponent(id)}`),
   setStatus: (id: string, status: string, note?: string) =>
     request<ClaimDetail>(`/claims/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify({ status, note }) }),

@@ -229,3 +229,39 @@ Every step is logged in DECISION_LOG.md (#28–31), and all code is on GitHub.
 
 6.please proceed but can u define more what your phase 4 is going to perform
 
+**reply**
+All live. Decision log + push:
+
+Phase 4 shipped and pushed (ce3755f..4323563). ✅ Both apps are now real products.
+
+Ops desk (localhost:3001) — what you can click through now
+Queue — the triage screen:
+
+Stat chips (Needs action / Docs pending / Closed / Approved) that double as filters
+Search (claim ID, reg, holder) + status/type/sort filters with direction toggle, debounced
+Table with flag chips (hover for the explanation), SLA-aware age chips (amber >24h, red "· SLA" >48h on review statuses), reminder counts on DOCS_PENDING rows, cashless/reimburse under each amount
+Mobile card layout; empty state with a "clear all filters" escape
+Claim detail — the action screen:
+
+Declarations as an exclusion checklist (✓ green / ✕ red — an ops person scans for red, not booleans)
+Documents: received vs missing per claim type, with "waiting on…" strip + reminder count
+Estimate table with gross total; policy panel (IDV, zero-dep, NCB at stake, deductible) — no tool-switching
+Action rail: status picker + note, with the asymmetry the playbook demands — rejection needs an explicit "I understand — arm the rejection" confirm because that's the step that notifies the customer; note-only flow when the status isn't changing
+Audit trail (actor-badged: customer/ops/system) and customer notifications (what we've told them) side by side
+Reset demo data in the header with a confirm step
+Backend: queue rows now carry each claim's flags (tested, 22/22 green). Live smoke: queue → approve CL-0115 with note → audit trail showed ops / STATUS_CHANGED / MANUAL_REVIEW -> APPROVED — Verified garage estimate… → reset clean.
+
+Decisions #32–35 logged (SLA-threshold visibility in UI, guardrail asymmetry, exclusion checklist pattern).
+
+Next: Phase 5 — the Level 2 engine (the 30%)
+Pure TypeScript, zero LLM, wired into filing and exposed via the contract:
+
+Payout calculator — depreciation buckets by part type + car age, zero-dep (2-claim limit), deductible, IDV clamp, theft/total-loss = IDV − 1000
+Flags (B2) + missing docs (B1), computed on every filing
+Triage R1–R8 first-match-wins with your PO's R1/R2/R6 amendments
+Outbox notifications (B4) per event matrix
+POST /api/admin/run-sla (S1–S3) + a Run-SLA button in the ops header
+The engine's reasoning surfaced: ops sees "R7: payout ₹6,750 ≤ ₹25,000, network garage → fast track"; customer sees a plain-language payout estimate; NCB Continue/Decline goes live
+Gate: check_practice.py must print 7/7 before we call it done
+Say go and I'll build it.
+

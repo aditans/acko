@@ -9,6 +9,7 @@ import {
   getClaimDetail,
   listClaims,
   policyExists,
+  queueSummary,
 } from '../repo.js'
 import { nowIst } from '../util/time.js'
 import { db } from '../db.js'
@@ -75,6 +76,11 @@ claimsRouter.post('/claims', (request, response) => {
     missing_documents: [],
     notifications: ['ACK'],
   })
+})
+
+/** Stat chips: counts over the whole queue regardless of the table's active filters. */
+claimsRouter.get('/claims/summary', (_request, response) => {
+  response.json(queueSummary())
 })
 
 /** Ops queue with the filters and sorting an ops person actually needs. */
