@@ -5,8 +5,10 @@ node_modules/
 dist/
 frontend/*/dist/
 
-# database
+# database (runtime state; backend/data/ is created and seeded on first boot)
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 
