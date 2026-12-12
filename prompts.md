@@ -176,5 +176,31 @@ Shall I proceed?
 
 4. i am really sorry for more_ambiguities folder , i just filled it rn
 **reply**
+Everything checks out live. Committing Phase 2:
 
+Phase 2 done, tested, committed. Here's the state of play:
+
+Resolved from your more_ambiguities.md (11 new decision-log entries, #15–25)
+The audit was genuinely useful — most items dissolved against the rules text or the data files, but four were real and are now locked:
+
+Ambiguity	Resolution
+C. Total-loss payout (the big one)	M-2 says "for theft or total loss, the payout is the IDV minus the deductible" → total-loss candidates pay IDV − ₹1,000, not the depreciated repair figure. Isolated in one engine function so it's a one-line flip if your PO disagrees.
+I. Late intimation clock	Calendar dates — rule says "reported_at date", so 1 Dec incident + 8 Dec 23:59 report = exactly 7 days = not flagged.
+K. Flags vs rule order	All flags computed on every claim, except NCB_ADVISORY which fires only when R6 is the matching rule ("Set by rule R6").
+O. Reminders vs status_updated_at	Reminders never touch it (seed data proves the fields are independent — CL-0113). Otherwise S2's 15-day timer could reset forever.
+Also locked: rejection confirmed by ops → then customer is told; AUTO_CLOSED reopenable by ops only; docs are presence-checks; fire/natural-calamity files as accident; 3 questions still worth emailing your PO — total-loss payout (we follow M-2), SLA-breach repeat behavior, and reminder-vs-timer interaction.
+
+Phase 2: Level 1 backend ✅ (21/21 tests, live-smoked)
+POST /api/claims — contract shape today (MANUAL_REVIEW + ₹0 placeholder until the engine lands in Phase 5), strict validation, clean 400/409 errors
+GET /api/claims — ops queue: filter by status/policy/type/flag, free-text search (claim id, reg, holder), SQL-side sorting
+GET /api/claims/:id — full detail: policy + vehicle + garage + documents + estimate + flags + events + notifications (timeline and audit trail from the one claim_events table)
+PATCH /api/claims/:id/status — audited status change; confirmed rejection unlocks the customer notification
+POST /api/claims/:id/notes · GET /api/policies/lookup (policy_no + reg_no, case-insensitive) · GET /api/garages
+Live smoke: filed PC-1 → appeared in ops queue → detail showed FILED event at 2026-12-12T12:02:55 IST → reset clean
+Next: Phase 3 — the customer app (localhost:3000). The flow for someone on the worst day of their month: identify policy (2 fields, forgiving errors) → incident details → garage picker (network badges, cashless callout) → documents checklist (only what their claim type needs) → estimate lines → filed, with a real status timeline. Mobile-first, since they'll be standing next to the car.
+
+Want me to build it?
+
+
+5.
 

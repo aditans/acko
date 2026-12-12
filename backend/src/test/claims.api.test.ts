@@ -88,6 +88,15 @@ describe('POST /api/claims (filing)', () => {
     const res = await post('/api/claims', pc1)
     expect(res.status).toBe(409)
   })
+
+  it('generates a claim_id and reported_at for customer filings that omit them', async () => {
+    const { claim_id, ...withoutId } = pc1
+    const res = await post('/api/claims', withoutId)
+    expect(res.status).toBe(201)
+    expect(res.json.claim_id).toMatch(/^CL-\d{4}$/)
+    const stored = db.prepare('SELECT reported_at FROM claims WHERE claim_id = ?').get(res.json.claim_id) as any
+    expect(stored.reported_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/)
+  })
 })
 
 describe('ops queue + detail', () => {

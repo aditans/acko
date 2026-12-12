@@ -1,0 +1,154 @@
+const API_BASE: string = import.meta.env.VITE_API_URL ?? ''
+
+export interface Policy {
+  policy_no: string
+  holder_first_name: string
+  city: string
+  vehicle: { make_model: string; reg_no: string; first_registration_date: string }
+  idv_inr: number
+  start_date: string
+  end_date: string
+  zero_dep_addon: boolean
+  ncb_percent: number
+  base_od_premium_inr: number
+}
+
+export interface Garage {
+  garage_id: string
+  name: string
+  city: string
+  network: boolean
+}
+
+export interface EstimateLine {
+  item: string
+  part_type: string
+  amount_inr: number
+}
+
+export interface FileClaimPayload {
+  claim_id?: string
+  policy_no: string
+  claim_type: string
+  incident_date: string
+  reported_at?: string
+  garage_id: string
+  description: string
+  declarations: {
+    driver_had_valid_licence: boolean
+    alcohol_involved: boolean
+    commercial_use: boolean
+    cause: string
+  }
+  documents_submitted: string[]
+  estimate: EstimateLine[]
+}
+
+export interface FileClaimResponse {
+  claim_id: string
+  status: string
+  flags: string[]
+  estimated_payable_inr: number
+  missing_documents: string[]
+  notifications: string[]
+}
+
+export interface ClaimQueueItem {
+  claim_id: string
+  policy_no: string
+  claim_type: string
+  incident_date: string
+  status: string
+  status_updated_at: string
+  estimated_payable_inr: number | null
+  approved_amount_inr: number | null
+  holder_first_name: string
+  reg_no: string
+  make_model: string
+  garage_name: string
+  garage_network: boolean
+  flags?: string[]
+}
+
+export interface ClaimEvent {
+  id: number
+  at: string
+  actor: 'customer' | 'ops' | 'system' | 'agent'
+  type: string
+  detail: string
+}
+
+export interface ClaimNotification {
+  id: number
+  to_role: string
+  template: string
+  payload: string
+  created_at: string
+}
+
+export interface ClaimDetail extends ClaimQueueItem {
+  description: string
+  reported_at: string
+  declarations: { driver_had_valid_licence: boolean; alcohol_involved: boolean; commercial_use: boolean; cause: string }
+  reminders_sent: number
+  ncb_decision: string | null
+  policy: Policy | null
+  garage: { garage_id: string; name: string; city: string; network: boolean }
+  documents: string[]
+  estimate: { id: number; item: string; part_type: string; amount_inr: number }[]
+  flags: string[]
+  events: ClaimEvent[]
+  notifications: ClaimNotification[]
+}
+
+export class ApiError extends Error {
+  code: string
+  status: number
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}/api${path}`, {
+      headers: { 'Content-Type': 'application/json' },
+      ...init,
+    })
+  } catch {
+    throw new ApiError(0, 'NETWORK', 'Cannot reach ClaimDesk right now. Check your connection and try again.')
+  }
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = (body as { error?: { code?: string; message?: string } }).error
+    throw new ApiError(res.status, err?.code ?? 'UNKNOWN', err?.message ?? 'Something went wrong. Please try again.')
+  }
+  return body as T
+}
+
+export const api = {
+  lookupPolicy: (policyNo: string, regNo: string) =>
+    request<Policy>(`/policies/lookup?policy_no=${encodeURIComponent(policyNo)}&reg_no=${encodeURIComponent(regNo)}`),
+  listGarages: () => request<{ garages: Garage[] }>('/garages'),
+  fileClaim: (payload: FileClaimPayload) =>
+    request<FileClaimResponse>('/claims', { method: 'POST', body: JSON.stringify(payload) }),
+  getClaim: (claimId: string) => request<ClaimDetail>(`/claims/${encodeURIComponent(claimId)}`),
+}
+
+/** Claims this customer filed on this device, newest first (no login in this build). */
+export function recentClaims(): { claim_id: string; at: string }[] {
+  try {
+    return JSON.parse(localStorage.getItem('claimdesk:recent-claims') ?? '[]')
+  } catch {
+    return []
+  }
+}
+
+export function rememberClaim(claimId: string): void {
+  const list = recentClaims().filter((r) => r.claim_id !== claimId)
+  list.unshift({ claim_id: claimId, at: new Date().toISOString() })
+  localStorage.setItem('claimdesk:recent-claims', JSON.stringify(list.slice(0, 6)))
+}

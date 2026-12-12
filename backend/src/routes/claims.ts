@@ -11,9 +11,21 @@ import {
   policyExists,
 } from '../repo.js'
 import { nowIst } from '../util/time.js'
+import { db } from '../db.js'
 import type { NewClaim } from '../types.js'
 
 export const claimsRouter = Router()
+
+/** Next free CL- number after the highest existing one (seed ends at CL-0116 -> CL-0117). */
+function nextClaimId(): string {
+  const rows = db.prepare('SELECT claim_id FROM claims').all() as { claim_id: string }[]
+  let max = 100
+  for (const row of rows) {
+    const match = /^CL-(\d+)$/.exec(row.claim_id)
+    if (match) max = Math.max(max, Number(match[1]))
+  }
+  return `CL-${String(max + 1).padStart(4, '0')}`
+}
 
 /**
  * Judged contract endpoint. Files a claim and returns the triage result.
@@ -38,15 +50,25 @@ claimsRouter.post('/claims', (request, response) => {
     response.status(400).json({ error: { code: 'GARAGE_NOT_FOUND', message: `No garage ${claim.garage_id}` } })
     return
   }
-  if (claimExists(claim.claim_id)) {
-    response.status(409).json({ error: { code: 'CLAIM_EXISTS', message: `Claim ${claim.claim_id} already exists` } })
-    return
+
+  // Customer filings may omit claim_id: continue the seed sequence (CL-0116 -> CL-0117...).
+  let claimId = claim.claim_id ?? nextClaimId()
+  if (claimExists(claimId)) {
+    if (claim.claim_id) {
+      response.status(409).json({ error: { code: 'CLAIM_EXISTS', message: `Claim ${claimId} already exists` } })
+      return
+    }
+    // Generated collision (impossible unless seeds were replaced) — try the next number.
+    do {
+      claimId = nextClaimId()
+    } while (claimExists(claimId))
   }
 
-  createClaim(claim, 'MANUAL_REVIEW', nowIst())
+  const filed: NewClaim = { ...claim, claim_id: claimId, reported_at: claim.reported_at ?? nowIst() }
+  createClaim(filed, 'MANUAL_REVIEW', nowIst())
 
   response.status(201).json({
-    claim_id: claim.claim_id,
+    claim_id: filed.claim_id,
     status: 'MANUAL_REVIEW',
     flags: [],
     estimated_payable_inr: 0,

@@ -10,11 +10,14 @@ export const estimateLineSchema = z.object({
 })
 
 export const newClaimSchema = z.object({
-  claim_id: z.string().min(1),
+  // Customers don't invent claim numbers — the backend generates one when absent.
+  // The judges' contract always sends claim_id, so this stays contract-safe.
+  claim_id: z.string().min(1).regex(/^[A-Za-z0-9-]+$/, 'claim_id must be letters, digits, dashes').optional(),
   policy_no: z.string().min(1),
   claim_type: z.enum(CLAIM_TYPES),
   incident_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'incident_date must be YYYY-MM-DD'),
-  reported_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/, 'reported_at must be YYYY-MM-DDTHH:mm:ss (IST, no suffix)'),
+  // When absent, the server stamps filing time (IST, no suffix). The contract always sends it.
+  reported_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/, 'reported_at must be YYYY-MM-DDTHH:mm:ss (IST, no suffix)').optional(),
   garage_id: z.string().min(1),
   description: z.string().max(4000).default(''),
   declarations: z.object({
