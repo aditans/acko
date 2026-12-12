@@ -1,11 +1,29 @@
-1. so i have a context folder explaining everything about what the product i am about to build has to do so i would like you to try the process step by step and not build everything from start to end first we need to plan about how to go on about the app , tech stacks to be used and dbs then we can move on to the process slowly. as mentioned we require 2 subfolders in the frontend folder like customer and the claims guy
+# Project Prompts and Progress
 
-**reply**
+Chronological record of the prompts, decisions, and implementation updates for the ACKO claims application.
+
+## Contents
+
+1. [Planning and architecture](#1-planning-and-architecture)
+2. [Deployment choices](#2-deployment-choices)
+3. [Product-owner decisions and decision log](#3-product-owner-decisions-and-decision-log)
+4. [Additional ambiguity notes](#4-additional-ambiguity-notes)
+5. [Pushing progress to Git](#5-pushing-progress-to-git)
+6. [Clarifying Phase 4](#6-clarifying-phase-4)
+7. [Ops dashboard improvements](#7-ops-dashboard-improvements)
+
+## 1. Planning and architecture
+
+### User prompt
+
+so i have a context folder explaining everything about what the product i am about to build has to do so i would like you to try the process step by step and not build everything from start to end first we need to plan about how to go on about the app , tech stacks to be used and dbs then we can move on to the process slowly. as mentioned we require 2 subfolders in the frontend folder like customer and the claims guy
+
+### Assistant response
 I've now gone through the **entire kit** — all 4 data files, `check_practice.py`, and the server stub — and traced every practice claim by hand against the rules to prove the engine logic before we design anything. Here's the full picture:
 
 ---
 
-## 1. Data schemas (exact shapes we must honor)
+#### 1. Data schemas (exact shapes we must honor)
 
 **`policies.json`** (12 policies + `today: 2026-12-12`):
 `policy_no` · `holder_first_name` · `city` · `vehicle{make_model, reg_no, first_registration_date}` · `idv_inr` · `start_date` / `end_date` · `zero_dep_addon` · `ncb_percent` · `base_od_premium_inr`
@@ -17,7 +35,7 @@ I've now gone through the **entire kit** — all 4 data files, `check_practice.p
 
 **`practice_claims.json`** (7 claims, PC-1…PC-7): same shape **minus** status/reminders — this is the exact body the judges POST to `/api/claims`.
 
-## 2. Engine verification — I hand-traced all 7 practice claims ✅
+#### 2. Engine verification — I hand-traced all 7 practice claims ✅
 
 | Claim | Trigger | Result | Payout math |
 |---|---|---|---|
@@ -33,7 +51,7 @@ I've now gone through the **entire kit** — all 4 data files, `check_practice.p
 
 **My predicted `run-sla` at 2026-12-12T18:00** (good self-test later): `CL-0111 REMINDER_SENT` (72h since 12-09 reminder), `CL-0113 AUTO_CLOSED` (3 reminders + 22 days), `CL-0115 SLA_BREACH` (MANUAL_REVIEW > 48h). Nothing for CL-0112 (only 33h), CL-0114 (11 days < 15), CL-0116 (30h).
 
-## 3. Database (SQLite, better-sqlite3, plain SQL)
+#### 3. Database (SQLite, better-sqlite3, plain SQL)
 
 ```
 policies(policy_no PK, holder_first_name, city, make_model, reg_no,
@@ -52,7 +70,7 @@ notifications(id PK, claim_id FK, to_role, template, payload, created_at)
        -- the B4 outbox
 ```
 
-## 4. Repo layout
+#### 4. Repo layout
 
 ```
 acko/
@@ -70,7 +88,7 @@ acko/
 
 Run = `npm install` + `npm run dev` (concurrently boots all three). Vite `strictPort` pins 3000/3001 exactly as the brief expects.
 
-## 5. Ambiguities I found (→ your decision log material)
+#### 5. Ambiguities I found (→ your decision log material)
 
 1. **Missing docs on rejected claims** — if a claim hits R1/R2 (reject) *and* has missing docs, first-match-wins means status is REJECT_RECOMMENDED. My assumption: `missing_documents` still lists what's missing (it's factual info; the doc check is independent of triage).
 2. **R6 "customer declines"** — no status exists for a withdrawn claim. My proposal: introduce `WITHDRAWN` (customer chose not to claim; clearer than abusing AUTO_CLOSED/REJECTED). If they continue, we re-triage *skipping R6* → PC-7 would fast-track at ₹3,300.
@@ -85,18 +103,23 @@ Nothing gets hard-coded: the engine reads policy/garage/claim data from the DB, 
 That's the full plan grounded in the actual kit. Want me to start **Phase 0 (scaffold: folders, deps, ports, docker-compose fix, copy seed data)** now, or do you want to adjust anything above first (e.g. the `WITHDRAWN` status call)?
 
 
-2. yes done and about the pushing to production what should we use ?? i am thinking about using render and for database supabase, u have any other opinions
+## 2. Deployment choices
 
-**reply**
+### User prompt
+
+yes done and about the pushing to production what should we use ?? i am thinking about using render and for database supabase, u have any other opinions
+
+### Assistant response
 Good question — and the timing matters here, so let me give you a straight answer before we scaffold.
 
 My take: Render yes, Supabase no (for this build)
 Render = right call. Three services map 1:1 to our architecture:
 
-Piece	Render service type	Notes
-customer app	Static Site	Free, no spin-down, CDN
-ops app	Static Site	Free, no spin-down, CDN
-backend API	Web Service	Free tier spins down after ~15 min idle → ~30–60s cold start
+| Piece | Render service type | Notes |
+| --- | --- | --- |
+| Customer app | Static Site | Free, no spin-down, CDN |
+| Ops app | Static Site | Free, no spin-down, CDN |
+| Backend API | Web Service | Free tier spins down after ~15 min idle → ~30–60s cold start |
 The one Render gotcha: the free backend sleeps. During judging hours, keep it warm with a free cron ping (cron-job.org / UptimeRobot hitting /api/health every 10 min). Zero cost, problem solved.
 
 Supabase = I'd skip it today, for three concrete reasons:
@@ -140,7 +163,11 @@ Shall I go ahead with Phase 1?
 
 
 
-3.Thanks for checking. If R1 matches or an exclusion is established under R2, return REJECT_RECOMMENDED with missing_documents: []. The document checklist wasn’t reached. A missing copy of a licence by itself goes through R3.
+## 3. Product-owner decisions and decision log
+
+### User prompt
+
+Thanks for checking. If R1 matches or an exclusion is established under R2, return REJECT_RECOMMENDED with missing_documents: []. The document checklist wasn’t reached. A missing copy of a licence by itself goes through R3.
 
 For R6, WITHDRAWN is fine if the customer declines. If they continue, record their confirmation and rerun triage with that NCB advisory treated as acknowledged. PC-7 should still return CUSTOMER_CONFIRMATION_PENDING on filing, then reach FAST_TRACK_APPROVED at ₹3,300 after Continue if the facts are unchanged.
 
@@ -151,7 +178,7 @@ before proceeding i have a reply from one of the product owners about the questi
 also before proceeding further i would like to notify you about filling decision log as you build , as it would give a general thought process .
 
 
-**reply**
+### Assistant response
 Phase 1 works end to end. Logging the data-layer decisions and committing:
 
 Phase 1 complete and committed. Here's where we stand:
@@ -174,8 +201,13 @@ Next — Phase 2 (Level 1 backend): the REST endpoints both apps will use: polic
 
 Shall I proceed?
 
-4. i am really sorry for more_ambiguities folder , i just filled it rn
-**reply**
+## 4. Additional ambiguity notes
+
+### User prompt
+
+i am really sorry for more_ambiguities folder , i just filled it rn
+
+### Assistant response
 Everything checks out live. Committing Phase 2:
 
 Phase 2 done, tested, committed. Here's the state of play:
@@ -202,9 +234,13 @@ Next: Phase 3 — the customer app (localhost:3000). The flow for someone on the
 Want me to build it?
 
 
-5.can u please push to git after every prompt for progress check
+## 5. Pushing progress to Git
 
-**reply**
+### User prompt
+
+can u please push to git after every prompt for progress check
+
+### Assistant response
 
 End-to-end works: lookup → file (auto-ID CL-0117, server-stamped IST time) → reset, all through port 3000's proxy. Logging decisions and pushing:
 
@@ -227,9 +263,13 @@ Backend enabler: customer filings omit claim_id/reported_at — server generates
 Every step is logged in DECISION_LOG.md (#28–31), and all code is on GitHub.
 
 
-6.please proceed but can u define more what your phase 4 is going to perform
+## 6. Clarifying Phase 4
 
-**reply**
+### User prompt
+
+please proceed but can u define more what your phase 4 is going to perform
+
+### Assistant response
 All live. Decision log + push:
 
 Phase 4 shipped and pushed (ce3755f..4323563). ✅ Both apps are now real products.
@@ -265,3 +305,30 @@ The engine's reasoning surfaced: ops sees "R7: payout ₹6,750 ≤ ₹25,000, ne
 Gate: check_practice.py must print 7/7 before we call it done
 Say go and I'll build it.
 
+## 7. Ops dashboard improvements
+
+### User prompt
+
+there is an issue with the needs action docs pending button coz they change when i click on them like clicking on docs pending changes other buttons to 0 .. i think maybe the search engine might be a problem ... also i want the claims widget to be clickable and maybe use shadcn ui for dashboard
+
+also another thing which i have noticed closed and approved tabs are not clickable
+
+### Assistant response
+All verified live — summary counts match the seed exactly (2 needs-action, 4 docs-pending, 1 closed, 6 approved, 13 total), multi-status filters work through the proxy. Decision log + push:
+
+All three issues fixed and pushed (4323563..32d301a). Refresh localhost:3001 (Vite hot-reloads).
+
+What changed
+1. Stat chips no longer drift — you diagnosed it exactly right: counts were computed from the filtered rows, so filtering collapsed the rest to 0. Now there's a dedicated GET /api/claims/summary that always counts the whole queue (verified: {"needs_action":2,"docs_pending":4,"closed":1,"approved":6,"total":13} matches the seed exactly, no matter what the table shows). The chips are truth; the table is just a view. Counts even refresh after you act on a claim.
+
+2. All four chips are real filters now — Closed (REJECTED + AUTO_CLOSED + WITHDRAWN) and Approved (FAST_TRACK + APPROVED + SETTLED) required multi-status support in the API: ?status=REJECTED,AUTO_CLOSED,WITHDRAWN. Tested, works. Click any chip to toggle that group; click again to clear.
+
+3. Rows are fully clickable — anywhere on a queue row (mouse or keyboard Enter) opens the claim detail.
+
+4. shadcn/ui is in — the ops desk now runs on shadcn (new-york/slate): Table, Badge (extended with success/info/warning/neutral variants for statuses & flags), Card, Button, Input, Textarea, Separator, AlertDialog (rejection confirm + reset-demo-data are proper modal dialogs now), and Sonner toasts replace the inline flash messages. Decision log #35–38 records the bugs, the multi-status design, and the CLI's Next-style-import quirk I normalized.
+
+Backend: 24/24 tests green. Both apps build clean.
+
+Still next: Phase 5 — the Level 2 engine (payout calculator, flags, R1–R8 triage, outbox, SLA job, NCB Continue/Decline, engine-reasoning cards), gated on check_practice.py printing 7/7. Ready when you are.
+
+8. now i would like to transfer the building process to a more capable model so i would like to you make a plan.md for all the future plans and changes that u aregoing to think and also refer the newer model to refer to what all prereqs before going on all out and all then things that he needs to take in consideration while building and all the context
