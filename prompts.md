@@ -138,6 +138,8 @@ A quick integration test: reset → count 13 claims → data survives a restart
 Shall I go ahead with Phase 1?
 
 
+
+
 3.Thanks for checking. If R1 matches or an exclusion is established under R2, return REJECT_RECOMMENDED with missing_documents: []. The document checklist wasn’t reached. A missing copy of a licence by itself goes through R3.
 
 For R6, WITHDRAWN is fine if the customer declines. If they continue, record their confirmation and rerun triage with that NCB advisory treated as acknowledged. PC-7 should still return CUSTOMER_CONFIRMATION_PENDING on filing, then reach FAST_TRACK_APPROVED at ₹3,300 after Continue if the facts are unchanged.
@@ -148,6 +150,29 @@ before proceeding i have a reply from one of the product owners about the questi
 
 also before proceeding further i would like to notify you about filling decision log as you build , as it would give a general thought process .
 
+
+**reply**
+Phase 1 works end to end. Logging the data-layer decisions and committing:
+
+Phase 1 complete and committed. Here's where we stand:
+
+✅ Locked in from the PO reply
+R1/R2 → REJECT_RECOMMENDED with missing_documents: [] (checklist never reached). Missing licence document with licence declared valid → R3, not an exclusion.
+R6 → customer's call: decline = WITHDRAWN (our extension); continue = record confirmation + re-run triage with R6 skipped. Target: PC-7 → CUSTOMER_CONFIRMATION_PENDING on filing → FAST_TRACK_APPROVED ₹3,300 after Continue.
+📁 chatgpt/ folder
+ambiguities.md — read; the useful nuggets (strict vs inclusive boundaries, R3-before-R4 precedence, rejection needs human confirmation) are now codified.
+⚠️ more_ambiguities.md is empty — if you had more notes there, they didn't save. Paste them whenever.
+📝 Started the decision log (as you asked)
+DECISION_LOG.md — 14 timestamped entries so far (stack, deployment, R1/R2, R6 flow, boundary semantics, duplicate-window read, zero-dep counting anchor, schema choices). I'll append with each real decision as we build. Also wrote RULES_NOTES.md — the precise engine spec (boundaries table, R1–R8 with PO amendments, notification matrix, expected SLA self-test at 2026-12-12T18:00).
+
+🗄️ Phase 1: data layer — done, verified, committed
+Schema	8 tables: policies, garages, claims (declarations as columns), claim_documents, claim_estimate_lines, claim_flags, claim_events, notifications + meta
+Seed	Kit JSONs copied to backend/seed/, transactional wipe-and-reload, seed-on-first-boot
+POST /api/admin/reset	Live-tested → 200 {"ok":true}
+Tests	7/7 passing — reset matches seed counts exactly, idempotent, theft claim spot-check, boolean round-trip, persistence across DB reopen
+Next — Phase 2 (Level 1 backend): the REST endpoints both apps will use: policy lookup (policy_no + reg_no), file a claim, claims queue with filters/sorting, claim detail (policy + vehicle + docs + estimate + events), status change + note with audit trail. Then the contract response shape gets built out in Phase 5 when the engine lands.
+
+Shall I proceed?
 
 
 

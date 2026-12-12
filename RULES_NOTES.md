@@ -8,14 +8,14 @@ Read from `context/2-Rules-and-API-Contract.pdf` + PO replies. Every ambiguity r
 - **Fixed rates:** plastic/rubber 50%, fibreglass 30%, glass 0%, paint 25%, labour 0%. `total` part type appears only on theft claims (payout comes from IDV, not lines).
 - **Zero-dep (M-5):** if `zero_dep_addon` and fewer than 2 approved claims this policy year → skip ALL depreciation. Approved = `FAST_TRACK_APPROVED | APPROVED | SETTLED`, counted by incident_date inside [start_date, end_date] on the same policy.
 - **Payout** = clamp(Σ line-after-depreciation − 1000, 0, IDV), rounded to nearest rupee.
-- **Theft:** payout = IDV − 1000 (estimate lines ignored).
+- **Theft OR total loss:** payout = IDV − 1000 (M-2: "For theft or total loss, the payout is the IDV minus the deductible"). Estimate lines are ignored for theft; for TOTAL_LOSS_CANDIDATE this replaces the repair math. Isolated in `payout()` as one flagged branch (decision #15).
 - **Rounding:** compute per-line with fractions, round the final figure once.
 
 ## Boundaries (strict reading)
 | Rule | Condition | Boundary |
 |---|---|---|
-| EARLY_CLAIM | incident − start < 15 days | exactly 15 → not flagged |
-| LATE_INTIMATION | date(reported_at) − incident_date > 7 days | exactly 7 → not flagged |
+| EARLY_CLAIM | incident − start < 15 days (calendar days) | exactly 15 → not flagged |
+| LATE_INTIMATION | date(reported_at) − incident_date > 7 days (calendar dates; time-of-day ignored per "reported_at *date*") | exactly 7 → not flagged |
 | DUPLICATE_SUSPECTED | \|Δ incident dates\| ≤ 3 days, same policy, other claim not REJECTED/AUTO_CLOSED | day 3 inclusive |
 | TOTAL_LOSS_CANDIDATE | gross estimate > 0.75 × IDV, not theft | exactly 75% → not flagged |
 | HIGH_VALUE | estimated payout > ₹1,00,000 | exactly 1L → not flagged |
@@ -33,8 +33,9 @@ Read from `context/2-Rules-and-API-Contract.pdf` + PO replies. Every ambiguity r
 8. **R8** else → `MANUAL_REVIEW`
 
 - Doc check happens **after** R1/R2 only in the sense of rule order: on R1/R2 the response's `missing_documents` is `[]` (PO).
-- Flags are **computed on every new claim regardless of which rule fires** (B2 says "computed on every new claim"); they don't change the triage outcome except where a rule reads them.
+- Flags are **computed on every new claim regardless of which rule fires** (B2 says "computed on every new claim"); they don't change the triage outcome except where a rule reads them. Exception: `NCB_ADVISORY` is set only when **R6 is the firing rule** (flag table: "Set by rule R6").
 - Exclusion via `cause`: `mechanical_breakdown` (PC-6). Wear-and-tear has no distinct seed value; treat unknown causes conservatively — only `collision` and known perils are non-exclusionary.
+- Estimate lines: one `part_type` per line; unknown part types rejected at validation (400). No GST modelled.
 
 ## R6 follow-through (PO-confirmed)
 - Customer **declines** → status `WITHDRAWN` (our extension), event logged, no payout.
@@ -54,9 +55,14 @@ Read from `context/2-Rules-and-API-Contract.pdf` + PO replies. Every ambiguity r
 `POST /api/claims` response includes notification **template names** in order fired, e.g. `["ACK", "APPROVED"]`.
 
 ## SLA job (B5) — evaluated against a passed `now` (IST, no suffix)
-- **S1:** DOCS_PENDING, reminders_sent < 3, now − max(last_reminder_at, status_updated_at) ≥ 72h → REMINDER, reminders_sent += 1, last_reminder_at = now.
+- **S1:** DOCS_PENDING, reminders_sent < 3, now − max(last_reminder_at, status_updated_at) ≥ 72h → REMINDER, reminders_sent += 1, last_reminder_at = now. **Reminders never touch status_updated_at** (a reminder is not a status change; seed data confirms the two fields are independent).
 - **S2:** DOCS_PENDING, reminders_sent = 3, now − status_updated_at ≥ 15 days → AUTO_CLOSED + notification.
-- **S3:** MANUAL_REVIEW or SENIOR_REVIEW, now − status_updated_at > 48h → SLA_BREACH to ops_lead (repeats allowed; it's an alert, not a state change).
+- **S3:** MANUAL_REVIEW or SENIOR_REVIEW, now − status_updated_at > 48h → SLA_BREACH to ops_lead. Fires on **every run while the condition holds** (no once-only qualifier); S1/S2 are idempotent via reminders_sent / status change.
+
+## Lifecycle notes
+- REJECT_RECOMMENDED → REJECTED requires an explicit ops action; **that transition** writes the customer notification (B4: human must confirm before the customer is told).
+- AUTO_CLOSED can be reopened only by ops (manual status change, audited); triage re-runs on reopen once the engine exists.
+- WITHDRAWN (declined R6) is terminal for that claim; filing a new claim is the customer's path back.
 
 ## Expected SLA run on seed data at 2026-12-12T18:00 (self-test)
 CL-0111 REMINDER_SENT (72h since 12-09 10:00 = 80h) · CL-0113 AUTO_CLOSED (3 reminders, 22 days) · CL-0115 SLA_BREACH (MANUAL_REVIEW, >48h). Nothing for CL-0112 (33h), CL-0114 (11d < 15d), CL-0116 (30h).
