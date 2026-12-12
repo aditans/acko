@@ -1,8 +1,15 @@
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
+import { adminRouter } from './routes/admin.js'
+import { seedIfEmpty } from './seed.js'
 
 const app = express()
 app.use(express.json())
+
+// First boot on an empty database: load the kit seed data.
+seedIfEmpty()
+
+app.use('/api', adminRouter)
 
 const healthSchema = z.object({
   status: z.enum(['healthy', 'degraded']),

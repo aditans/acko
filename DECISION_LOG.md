@@ -1,0 +1,18 @@
+# Decision log — ClaimDesk
+
+One line per real choice, with the time. Added to as we build.
+
+1. **10:52:** Chose React + Vite + TypeScript for two separate frontend apps (`frontend/customer`, `frontend/ops`) over a single app with a role toggle, because the brief explicitly says "You are building two separate apps, not one" and judges test cross-app flow (file on 3000 → appears on 3001).
+2. **10:55:** Chose SQLite via better-sqlite3 with plain SQL over Prisma/Supabase, because `/api/admin/reset` is a judged contract — the DB must reset to exact seed data deterministically, and one file with synchronous, transactional writes is the simplest thing that can be defended line by line in the viva.
+3. **11:05:** Deleted the pre-existing generic "Acko starter" frontend (health-check dashboard) instead of adapting it — it had no claims logic and used Fluent UI; keeping it would have confused the repo story judges read.
+4. **11:10:** Chose Render (2 static sites + 1 web service) with seed-on-boot SQLite over Supabase/Postgres: deployment is insurance, not the judged environment ("judges test on your laptop"); reset endpoint makes the DB reproducible by design, so an ephemeral disk is not a correctness risk.
+5. **11:20:** Copied kit data into `backend/seed/` rather than reading from `2-student-kit/` at runtime — the backend must be self-contained (works in Docker and on Render where the kit folder doesn't exist).
+6. **11:30 (PO confirmed):** R1/R2 rejections return `missing_documents: []` — the document checklist is never reached when the policy is inactive or an exclusion applies. A missing licence *document* (declaration still true) is an R3 issue, not an exclusion.
+7. **11:32 (PO confirmed):** R6 outcome is the customer's call: `WITHDRAWN` if they decline; if they continue, we record the confirmation, re-run triage treating the NCB advisory as acknowledged (skip R6), so PC-7 → `CUSTOMER_CONFIRMATION_PENDING` on filing → `FAST_TRACK_APPROVED` ₹3,300 after Continue with unchanged facts.
+8. **11:45:** Adopted strict reading of rule inequalities from the rules text ("more than" = exclusive, "at least/or less" = inclusive): LATE_INTIMATION needs >7 days, EARLY_CLAIM <15 days, TOTAL_LOSS >75% of IDV, HIGH_VALUE >₹1,00,000, R7 fast-track ≤₹25,000, S1 ≥72h, S2 ≥15 days, S3 >48h, R6 payout < NCB at stake. Exactly-on-the-boundary does not trigger the "more than" flags.
+9. **11:50:** Assumed DUPLICATE_SUSPECTED means incident dates within ±3 calendar days of another non-rejected, non-auto-closed claim on the same policy ("within 3 days" read as inclusive of day 3, either side).
+10. **11:54:** Assumed zero-dep's "2 approved claims this policy year" counts approved claims (FAST_TRACK_APPROVED / APPROVED / SETTLED) on the same policy whose **incident_date** falls inside the policy year — incident date is the event the policy responds to.
+11. **11:56:** One `claim_events` table powers both the customer timeline and the ops audit trail (same facts, two views) instead of two logs that can drift apart.
+12. **11:58:** Stored claim declarations (licence/alcohol/commercial/cause) as real columns, not a JSON blob — the ops queue needs to filter and sort on them, and the engine reads them per-claim.
+13. **11:59:** Flags live in a `claim_flags` table (not a JSON column) so the ops queue can filter "show me all DUPLICATE_SUSPECTED" without parsing JSON.
+14. **12:01:** Database file at `backend/data/claims.db`, gitignored; seeding is a transaction that wipes children-first and reloads from `backend/seed/*.json`, so `/api/admin/reset` is deterministic and safe to run any time.
