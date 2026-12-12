@@ -27,7 +27,7 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
   })
 })
 
-const port = Number(process.env.PORT ?? 3001)
+const port = Number(process.env.PORT ?? 8000)
 
 if (process.env.NODE_ENV !== 'test') {
   app.listen(port, () => {

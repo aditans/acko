@@ -1,8 +1,36 @@
+# Local full-stack parity: one command, three containers.
+# (For the buildathon the three parts also run natively via `npm run dev`.)
 services:
   backend:
-    build:
-      context: ./backend
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: 8000
+    volumes:
+      - claims-db:/app/data
+
+  customer:
+    image: node:24-slim
+    working_dir: /app
+    command: sh -c "npm install --no-fund --no-audit && npm run dev"
+    ports:
+      - "3000:3000"
+    environment:
+      VITE_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend/customer:/app
+
+  ops:
+    image: node:24-slim
+    working_dir: /app
+    command: sh -c "npm install --no-fund --no-audit && npm run dev"
     ports:
       - "3001:3001"
     environment:
-      PORT: 3001
+      VITE_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend/ops:/app
+
+volumes:
+  claims-db:

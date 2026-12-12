@@ -1,7 +1,19 @@
+# dependencies
 node_modules/
+
+# builds
 dist/
+frontend/*/dist/
+
+# database
+*.db
+*.sqlite
+*.sqlite3
+
+# env & secrets
 .env
 .env.local
-backend/local.settings.json
-coverage/
+
+# misc
 *.log
+.DS_Store
