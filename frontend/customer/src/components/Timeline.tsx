@@ -14,12 +14,13 @@ const ACTOR_LABELS: Record<string, string> = {
  * (SLA_BREACH is an internal alert to the ops lead, not customer messaging).
  */
 export function Timeline({ claim }: { claim: ClaimDetail }) {
-  const items: { at: string; actor: string; title: string; detail: string }[] = [
-    { at: claim.reported_at, actor: 'customer', title: 'Claim filed', detail: `Reported on ${formatDateTime(claim.reported_at)}` },
+  const items: { id: number; at: string; actor: string; title: string; detail: string }[] = [
+    { id: 0, at: claim.reported_at, actor: 'customer', title: 'Claim filed', detail: `Reported on ${formatDateTime(claim.reported_at)}` },
     ...claim.events
-      .filter((e) => e.type !== 'SLA_BREACH')
-      .map((e) => ({ at: e.at, actor: e.actor, title: titleForEvent(e.type, e.detail), detail: e.detail })),
-  ]
+      .filter((e) => e.type !== 'SLA_BREACH' && e.type !== 'FILED')
+      .map((e) => ({ id: e.id, at: e.at, actor: e.actor, title: titleForEvent(e.type, e.detail), detail: e.detail }))
+      .sort((a, b) => a.at.localeCompare(b.at) || a.id - b.id),
+  ].sort((a, b) => a.at.localeCompare(b.at) || a.id - b.id)
 
   return (
     <ol className="relative ml-2 border-l border-slate-200">
